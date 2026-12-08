@@ -624,6 +624,19 @@ def acknowledged(label: str, operation: str) -> dict | None:
     return value if value and value.get("operationId") == operation else None
 
 
+def node_binary() -> str:
+    """The pinned Node: an explicit `DOCSURI_NODE_BIN`, the nvm install on the Mac mini, or
+    the `node` on PATH (a CI runner's setup-node). None found refuses before any start."""
+    import shutil
+
+    nvm = Path.home() / ".nvm/versions/node/v24.14.0/bin/node"
+    node = os.environ.get("DOCSURI_NODE_BIN") or (str(nvm) if nvm.is_file() else None) \
+        or shutil.which("node")
+    if not node:
+        raise V1Refused("no Node runtime for the synthetic v1's web")
+    return node
+
+
 def child_command(label: str, head: str) -> tuple[list[str], Path, dict]:
     from docsuri_ops.u8_platform.v1_environment import V1EnvironmentRefused, load
 
@@ -639,8 +652,7 @@ def child_command(label: str, head: str) -> tuple[list[str], Path, dict]:
                  "--port", str(API_PORT), "--workers", "1", "--no-access-log"], ROOT,
                 runtime_environment(environment, ROOT))
     standalone = worktree_for(head) / "frontend/.next/standalone"
-    node = os.environ.get("DOCSURI_NODE_BIN") or str(
-        Path.home() / ".nvm/versions/node/v24.14.0/bin/node")
+    node = node_binary()
     return ([node, "server.js"], standalone, process_environment({
         "PORT": str(WEB_PORT), "HOSTNAME": "127.0.0.1", "NODE_ENV": "production",
         "DOCSURI_GATEWAY_URL": f"http://127.0.0.1:{API_PORT}", "NEXT_TELEMETRY_DISABLED": "1"}))
@@ -652,6 +664,7 @@ class Supervisor:
     def __init__(self, head: str, run_id: str):
         self.head, self.run_id = head, run_id
         self.children: dict[str, subprocess.Popen] = {}
+        self.reasons: dict[str, str] = {}
         self.stopping = False
 
     def _log(self, label: str):
@@ -673,10 +686,17 @@ class Supervisor:
                                                     start_new_session=True)
         health = API_HEALTH if label == API_LABEL else WEB_HEALTH
         deadline = time.monotonic() + START_SECONDS
+        status = None
         while time.monotonic() < deadline and self.alive(label):
-            if _probe(health) == 200:
+            status = _probe(health)
+            if status == 200:
+                self.reasons[label] = "healthy"
                 return True
             time.sleep(0.5)
+        child = self.children[label]
+        # Fixed words: how the start ended, never the child's output.
+        self.reasons[label] = (f"exited-{child.returncode}" if child.poll() is not None
+                               else f"unhealthy-{status or 'no-answer'}")
         return False
 
     def stop(self, label: str) -> bool:
@@ -700,7 +720,8 @@ class Supervisor:
         write_private(SERVICES / f"{label}.ack.json", {
             "label": label, "operationId": value.get("operationId"), "wanted": value["state"],
             "observed": observed, "result": "succeeded" if result and observed == value[
-                "state"] else "failed", "at": dt.datetime.now(dt.UTC).isoformat()})
+                "state"] else "failed", "reason": self.reasons.get(label, observed),
+            "at": dt.datetime.now(dt.UTC).isoformat()})
 
     def turn(self) -> None:
         for label in (API_LABEL, WEB_LABEL):
@@ -729,6 +750,12 @@ class Supervisor:
             self.stop(label)
 
 
+SUPERVISOR_EXIT = STATE / "supervisor-exit.json"
+# Two starts within START_SECONDS each, plus slack: inside the tool's own phase bound, so a
+# service that never comes up is refused by name rather than by the outer deadline.
+WAIT_SERVICES_SECONDS = 2 * START_SECONDS + 15
+
+
 def supervisor_pid() -> int | None:
     value = read_private(STATE / "supervisor.json")
     if not value:
@@ -754,6 +781,7 @@ def start_supervisor(environment: Path) -> int:
     pid = supervisor_pid()
     if pid is not None:
         return pid
+    SUPERVISOR_EXIT.unlink(missing_ok=True)
     with private_log(STATE / "supervisor.log") as log:
         process = subprocess.Popen(
             [str(PYTHON), str(Path(__file__).resolve()), "supervise", "--environment-file",
@@ -770,19 +798,25 @@ def start_supervisor(environment: Path) -> int:
 
 
 def wait_services(state: str, operation: str, seconds: float) -> dict:
-    deadline = time.monotonic() + seconds
+    deadline = time.monotonic() + min(seconds, WAIT_SERVICES_SECONDS)
     results = {}
     for label in (API_LABEL, WEB_LABEL):
+        name = label.rsplit(".", 1)[-1]
         while time.monotonic() < deadline:
             done = acknowledged(label, operation)
             if done is not None:
                 results[label] = done["result"]
+                if done["result"] != "succeeded":
+                    raise V1Refused(f"{name} did not reach {state}: "
+                                    f"{done.get('reason', 'unknown')}")
                 break
+            if supervisor_pid() is None:
+                stopped = read_private(SUPERVISOR_EXIT) or {}
+                raise V1Refused("the synthetic v1's supervisor stopped: "
+                                f"{stopped.get('exception', 'unknown')}")
             time.sleep(0.25)
         else:
-            raise V1Refused(f"{label.rsplit('.', 1)[-1]} did not reach {state}")
-    if any(result != "succeeded" for result in results.values()):
-        raise V1Refused(f"a v1 service did not reach {state}")
+            raise V1Refused(f"{name} did not reach {state}: no acknowledgement")
     return results
 
 
@@ -930,7 +964,13 @@ def supervise(environment: Path) -> int:
     state = read_private(STATE / "state.json") or {}
     head = state.get("commit") or commit()
     register_supervisor(value["runId"])
-    Supervisor(head, value["runId"]).run()
+    try:
+        Supervisor(head, value["runId"]).run()
+    except BaseException as failure:
+        # Only the exception's class: a fixed name the waiting `v1-up` can report.
+        with contextlib.suppress(OSError):
+            write_private(SUPERVISOR_EXIT, {"exception": type(failure).__name__})
+        raise
     return 0
 
 
