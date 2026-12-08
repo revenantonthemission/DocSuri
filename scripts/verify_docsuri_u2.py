@@ -849,6 +849,24 @@ def coverage_layer_command(layer: str, report: Path) -> list[str]:
     return with_coverage_file(args)
 
 
+_TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
+_EXCEPTION = re.compile(r"\b((?:[a-z_]+\.)*[A-Z]\w*(?:Error|Exception|Busy|Refused|Expired))\b")
+
+
+def _failed_case(case) -> str:
+    """A failed case's name, the test-file line it stopped at and its exception's class:
+    fixed names and a location, never the failure's message or values."""
+    detail = case.find("failure")
+    if detail is None:
+        detail = case.find("error")
+    text = "" if detail is None else (detail.text or "")
+    lines = _TEST_LINE.findall(text)
+    where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
+    kinds = _EXCEPTION.findall(text)
+    kind = f" [{kinds[-1]}]" if kinds else ""
+    return f"{case.get('name', '')}{where}{kind}"
+
+
 def junit_counts(report: Path) -> dict:
     """A layer's JUnit counts; zero tests, a skip or a missing report is a failure."""
     if report.is_symlink() or not report.is_file():
@@ -860,6 +878,10 @@ def junit_counts(report: Path) -> dict:
         "errors": sum(1 for c in cases if c.find("error") is not None),
         "skipped": sum(1 for c in cases if c.find("skipped") is not None),
     }
+    failed = [_failed_case(c) for c in cases
+              if c.find("failure") is not None or c.find("error") is not None]
+    if failed:
+        counts["failedTests"] = failed[:10]
     counts["passed"] = bool(cases) and not (
         counts["failures"] or counts["errors"] or counts["skipped"]
     )
@@ -947,7 +969,8 @@ def run_coverage(path: Path) -> dict:
         "phase": "coverage", "exitCode": evidence["exitCode"],
         "failureCategory": evidence["failureCategory"],
         "layers": {item["layer"]: {key: item.get(key) for key in
-                   ("exitCode", "tests", "failures", "errors", "skipped")}
+                   ("exitCode", "tests", "failures", "errors", "skipped", "failedTests")
+                   if key in item}
                    for item in layers},
         **{key: evidence[key] for key in
            ("coverageTotalPercent", "coverageFloorPercent", "lowestFiles") if key in evidence},
