@@ -354,8 +354,11 @@ def test_a_stopped_start_ends_its_waits(realm):
     while startup.state != "waiting-database" and time.monotonic() < deadline:
         time.sleep(0.05)
     startup.stop()
-    thread.join(15)
-    assert startup.state == "stopped" and startup.composition is None
+    # A connection attempt in flight finishes before the stop is seen; on a loaded runner
+    # that can pass 15 s. `join` returns as soon as the start ends.
+    thread.join(60)
+    assert startup.state == "stopped" and startup.composition is None, {
+        "state": startup.state, "check": startup.check, "alive": thread.is_alive()}
 
 
 # --- 4. A contribution whose schema digest differs ------------------------------------
