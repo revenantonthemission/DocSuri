@@ -2625,10 +2625,15 @@ def run_v1(word: str, path: Path) -> dict:
     except (Refused, RuntimeError, OSError, subprocess.SubprocessError) as error:
         failure = type(error).__name__
         supervision = getattr(error, "supervision", {})
+        # The tool's own refusal sentence (a fixed text of this file), never the log's.
+        refusal = str(error) if isinstance(error, Refused) else None
+    else:
+        refusal = None
     result = None
     with contextlib.suppress(OSError, ValueError, IndexError):
         result = json.loads(private_bytes(log, maximum=MAX_LOG).decode().strip().splitlines()[-1])
     evidence = {
+        "refusal": refusal,
         "phase": word, "runId": value["runId"], "command": args,
         "exitCode": 1 if failure else supervision["exitCode"], "supervision": supervision,
         "failureCategory": failure, "durationSeconds": time.monotonic() - started,
@@ -2640,7 +2645,10 @@ def run_v1(word: str, path: Path) -> dict:
     private_json(RUN / f"{word}-evidence-{time.time_ns()}.json", evidence)
     print(json.dumps({key: evidence[key] for key in ("phase", "exitCode", "failureCategory",
                                                         "durationSeconds")}
-                     | {"result": result}))
+                     | {"result": result, "refusal": refusal,
+                        "webBuildSeconds": (build or {}).get("seconds"),
+                        "supervision": {key: supervision.get(key) for key in (
+                            "reason", "exitCode", "elapsedSeconds", "peakRssBytes")}}))
     if evidence["exitCode"]:
         raise Refused(f"{word} failed; evidence preserved")
     return {"state": "passed", "phase": word}
