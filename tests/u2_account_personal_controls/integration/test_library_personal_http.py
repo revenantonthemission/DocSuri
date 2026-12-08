@@ -78,6 +78,18 @@ def post(client, name, value, *, key=None):
     )
 
 
+def readiness_class(probe) -> str:
+    """A not-ready probe as fixed words only: admission, background-work state and the
+    missing owners, so the layer summary can name why the host never admitted."""
+    try:
+        body = probe.json()
+    except ValueError:
+        return f"readiness=unparsed-{probe.status_code}"
+    work = (body.get("backgroundWork") or {}).get("state", "absent")
+    missing = ",".join(sorted(str(m) for m in body.get("missing", [])))[:120]
+    return f"readiness=admitting-{str(body.get('admitting')).lower()}:work-{work}:missing-{missing}"
+
+
 def await_admission(client, *, seconds: float = 15.0):
     """Bounded wait for the first capacity observation; normal routes fail closed."""
     deadline = time.monotonic() + seconds
@@ -86,7 +98,7 @@ def await_admission(client, *, seconds: float = 15.0):
         if probe.status_code == 200:
             return
         if time.monotonic() >= deadline:
-            raise AssertionError(f"control host never admitted requests: {probe.text}")
+            raise AssertionError(f"control host never admitted requests: {readiness_class(probe)}")
         time.sleep(0.05)
 
 

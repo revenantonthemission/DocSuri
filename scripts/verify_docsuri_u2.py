@@ -853,6 +853,10 @@ _TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
 _EXCEPTION = re.compile(r"\b((?:[a-z_]+\.)*[A-Z]\w*(?:Error|Exception|Busy|Refused|Expired))\b")
 
 
+# The integration fixture's not-ready probe, rendered from fixed words only.
+_READINESS = re.compile(r"readiness=[a-z0-9:,_-]{1,200}")
+
+
 def _failed_case(case) -> str:
     """A failed case's name, the test-file line it stopped at and its exception's class:
     fixed names and a location, never the failure's message or values."""
@@ -864,7 +868,9 @@ def _failed_case(case) -> str:
     where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
     kinds = _EXCEPTION.findall(text)
     kind = f" [{kinds[-1]}]" if kinds else ""
-    return f"{case.get('name', '')}{where}{kind}"
+    classes = _READINESS.findall(text)
+    readiness = f" {classes[-1]}" if classes else ""
+    return f"{case.get('name', '')}{where}{kind}{readiness}"
 
 
 def junit_counts(report: Path) -> dict:
