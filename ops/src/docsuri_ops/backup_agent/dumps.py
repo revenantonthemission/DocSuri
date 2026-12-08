@@ -98,14 +98,30 @@ DUMP_FAILURES = (
     (("does not exist",), "dump-failed-missing"),
     (("no space left",), "dump-failed-space"),
 )
+# The same for `pg_restore -l` reading an archive's table of contents.
+TOC_FAILURES = (
+    (("resource temporarily unavailable", "cannot fork", "could not fork",
+      "pids limit", "oci runtime exec failed"), "toc-unreadable-process-limit"),
+    (("did not find magic string", "not a valid archive", "unrecognized file format"),
+     "toc-unreadable-not-archive"),
+    (("unexpected end of file", "could not read input file", "end of file"),
+     "toc-unreadable-truncated"),
+    (("unsupported version", "version"), "toc-unreadable-version"),
+    (("no space left",), "toc-unreadable-space"),
+    (("out of memory", "cannot allocate"), "toc-unreadable-memory"),
+)
+
+
+def classified(stderr: bytes, table: tuple, default: str) -> str:
+    text = stderr[-4096:].decode("utf-8", "replace").lower()
+    for needles, reason in table:
+        if any(needle in text for needle in needles):
+            return reason
+    return default
 
 
 def dump_failure(stderr: bytes) -> str:
-    text = stderr[-4096:].decode("utf-8", "replace").lower()
-    for needles, reason in DUMP_FAILURES:
-        if any(needle in text for needle in needles):
-            return reason
-    return "dump-failed"
+    return classified(stderr, DUMP_FAILURES, "dump-failed")
 
 
 @dataclass(frozen=True)
@@ -172,7 +188,8 @@ class PgTools:
         with open_archive(archive) as source:
             completed = self._run("pg_restore", ["-l"], stdin=source, seconds=STATEMENT_SECONDS)
         if completed.returncode != 0:
-            raise AgentRefused("toc-unreadable")
+            raise AgentRefused(classified(completed.stderr or b"", TOC_FAILURES,
+                                          f"toc-unreadable-exit-{min(completed.returncode, 255)}"))
         return completed.stdout.decode("utf-8", "replace").splitlines()
 
     def toc_tables(self, archive: Path) -> set[str]:
