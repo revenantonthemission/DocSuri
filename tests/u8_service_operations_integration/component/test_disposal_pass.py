@@ -443,7 +443,8 @@ def test_the_rehearsal_order_is_profile_then_database_then_sets(tmp_path, realm,
                                    expected_revision=0, submission_id=uuid4())
         requests.admit(request["recoveryRequestId"])
         taken = procedures.backup(request["recoveryRequestId"], via="in-person")
-        assert taken["state"] == "succeeded", taken
+        assert taken["state"] == "succeeded", {
+            "state": taken["state"], "evidence": taken.get("evidenceRefs", [])[-4:]}
         backup = next(item for item in ledger.records("backup-set")
                       if item["environment"] == "rehearsal")
         copies = RetainedCopies(ledger, SYNTHETIC_OPERATIONS, clock=clock)
@@ -524,7 +525,8 @@ def left_with_a_waiting_set(tmp_path, realm, ledger, clock):
                                           expected_revision=0, submission_id=uuid4())
     procedures.requests.admit(request["recoveryRequestId"])
     taken = procedures.backup(request["recoveryRequestId"], via="in-person")
-    assert taken["state"] == "succeeded", taken
+    assert taken["state"] == "succeeded", {
+        "state": taken["state"], "evidence": taken.get("evidenceRefs", [])[-4:]}
     backup = next(item for item in ledger.records("backup-set")
                   if item["environment"] == "rehearsal")
     copies = RetainedCopies(ledger, SYNTHETIC_OPERATIONS, clock=clock)
@@ -636,7 +638,8 @@ def staged(tmp_path, realm, clock):
                                           expected_revision=0, submission_id=uuid4())
     procedures.requests.admit(request["recoveryRequestId"])
     taken = procedures.backup(request["recoveryRequestId"], via="in-person")
-    assert taken["state"] == "succeeded", taken
+    assert taken["state"] == "succeeded", {
+        "state": taken["state"], "evidence": taken.get("evidenceRefs", [])[-4:]}
     backup = next(item for item in stage.ledger.records("backup-set")
                   if item["environment"] == "rehearsal")
     archive = tmp_path / "volume" / "docsuri-v2" / backup["location"]
@@ -764,7 +767,8 @@ def test_cutover_check_disposes_a_replaced_dry_runs_waiting_set(tmp_path, realm,
             target_id=replaced, expected_revision=0, submission_id=uuid4())
         procedures.requests.admit(request["recoveryRequestId"])
         taken = procedures.backup(request["recoveryRequestId"], via="in-person")
-        assert taken["state"] == "succeeded", taken
+        assert taken["state"] == "succeeded", {
+            "state": taken["state"], "evidence": taken.get("evidenceRefs", [])[-4:]}
         backup = next(item for item in ledger.records("backup-set")
                       if item["environment"] == "rehearsal")
         archive = tmp_path / "volume" / "docsuri-v2" / backup["location"]
@@ -1065,7 +1069,8 @@ def opening_over(tmp_path, realm, ledger, clock, wrap):
                                           expected_revision=0, submission_id=uuid4())
     procedures.requests.admit(request["recoveryRequestId"])
     taken = procedures.backup(request["recoveryRequestId"], via="in-person")
-    assert taken["state"] == "succeeded", taken
+    assert taken["state"] == "succeeded", {
+        "state": taken["state"], "evidence": taken.get("evidenceRefs", [])[-4:]}
     backup = next(item for item in ledger.records("backup-set")
                   if item["environment"] == "rehearsal")
     copies = RetainedCopies(ledger, SYNTHETIC_OPERATIONS, clock=clock)
