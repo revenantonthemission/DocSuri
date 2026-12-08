@@ -193,6 +193,18 @@ class ControlAdmission:
             self.active[lane] -= 1
 
 
+def failure_site(failure: BaseException) -> str:
+    """`Class@file.py:line` for the innermost frame inside this repository's backend."""
+    import traceback
+
+    site = ""
+    for frame in traceback.extract_tb(failure.__traceback__):
+        path = frame.filename.replace("\\", "/")
+        if "/backend/" in path and "/site-packages/" not in path:
+            site = f"@{path.rsplit('/', 1)[-1]}:{frame.lineno}"
+    return f"{type(failure).__name__}{site}"
+
+
 class ControlLoop:
     """One background pass at a time, finite attempts owned by durable rows."""
 
@@ -231,8 +243,10 @@ class ControlLoop:
                 except Exception as failure:
                     self.status["failures"] += 1
                     self.status["state"] = "degraded"
-                    # The class only (a fixed name): readiness can say what keeps failing.
-                    self.status["lastError"] = type(failure).__name__
+                    # The class and the innermost repository line that raised (fixed
+                    # names and a location, never the message): readiness can say what
+                    # keeps failing.
+                    self.status["lastError"] = failure_site(failure)
                 try:
                     await asyncio.wait_for(self.stopping.wait(), self.interval)
                 except TimeoutError:

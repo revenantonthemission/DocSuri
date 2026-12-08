@@ -854,7 +854,7 @@ _EXCEPTION = re.compile(r"\b((?:[a-z_]+\.)*[A-Z]\w*(?:Error|Exception|Busy|Refus
 
 
 # The integration fixture's not-ready probe, rendered from fixed words only.
-_READINESS = re.compile(r"readiness=[A-Za-z0-9:,_-]{1,200}")
+_READINESS = re.compile(r"readiness=[A-Za-z0-9:,_.@-]{1,200}")
 
 
 def _failed_case(case) -> str:
