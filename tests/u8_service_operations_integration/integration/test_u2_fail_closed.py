@@ -185,7 +185,12 @@ def test_a_plain_worker_leaves_the_three_parts_blocked(composed, connect, realm)
                               composed.parts["paper-journey"]["assistance_files"])
         assert not set(THREE) & set(plain.participants)
         assert [str(row["id"]) for row in plain._open_requests(4)] == [request]
-        plain.run_once(limit=1)
+        try:
+            plain.run_once(limit=1)
+        except Exception as failure:  # noqa: BLE001 - named, then failed
+            from backend.control_runtime import failure_site
+
+            raise AssertionError({"errorType": failure_site(failure)}) from failure
         assert [str(item) for item in claimed] == [request] * len(THREE), {
             "state": _selection_state(connect, plain, request, claimed)}
         assert acknowledged == [(name, None, "required-scope-evidence-unavailable")

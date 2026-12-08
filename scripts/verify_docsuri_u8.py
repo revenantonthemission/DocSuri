@@ -2437,7 +2437,7 @@ CLASSIFICATION = re.compile(
     r"'(?:state|takeFailed)': '([a-z0-9-]{1,64})'"
     r"|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'"
     # An exception's class name (an identifier), never its message.
-    r"|'errorType': '([A-Z][A-Za-z0-9]{0,63})'")
+    r"|'errorType': '([A-Z][A-Za-z0-9]{0,63}(?:@[a-z0-9_]{1,64}\.py:[0-9]{1,6})?)'")
 
 
 def failed_case(case) -> str:
