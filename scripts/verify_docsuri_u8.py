@@ -2416,6 +2416,10 @@ def lane_paths(lane: str) -> tuple[str, ...]:
 
 
 TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
+# A request record's fixed classifications as an assertion prints them: its state and
+# its `failed:`/`unknown:`/`refused:` evidence keys. Nothing else of the message.
+CLASSIFICATION = re.compile(
+    r"'state': '([a-z-]{1,32})'|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'")
 
 
 def failed_case(case) -> str:
@@ -2427,7 +2431,9 @@ def failed_case(case) -> str:
     text = "" if detail is None else (detail.text or "")
     lines = TEST_LINE.findall(text)
     where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
-    return f"{case.get('classname', '')}::{case.get('name', '')}{where}"
+    found = [a or b for a, b in CLASSIFICATION.findall(text)]
+    marks = f" [{' '.join(dict.fromkeys(found[:8]))}]" if found else ""
+    return f"{case.get('classname', '')}::{case.get('name', '')}{where}{marks}"
 
 
 def junit_counts(report: Path, evidence: dict) -> None:
