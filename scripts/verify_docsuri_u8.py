@@ -465,6 +465,20 @@ def inspect_image(reference: str) -> dict | None:
     return records[0]
 
 
+def synthetic_v1_images() -> list[str]:
+    """The synthetic v1's data-plane images, pulled by digest once, here, as the database
+    image is built here: `v1-up` runs under the phase's 300 s bound, and pulling
+    OpenSearch and SeaweedFS inside it (with v1's web build) ran past that bound in CI."""
+    from u8_synthetic_v1 import IMAGES
+
+    pulled = []
+    for reference in IMAGES.values():
+        if inspect_image(reference) is None:
+            require(["docker", "pull", "--quiet", reference], timeout=IMAGE_BUILD_SECONDS)
+            pulled.append(reference)
+    return pulled
+
+
 def database_image() -> str:
     """The realm's image ID: pgvector's official digest for the pinned pair if one is
     published, else the fallback build from the `postgres:16.14` digest and pgvector's
@@ -721,6 +735,7 @@ def preflight(*, established: bool = False) -> dict:
         return {"hostFreeBytes": free, "databaseImage": f"native:{NATIVE_RUNTIME.name}",
                 "databaseLimitBytes": None, "recoveryReserveBytes": RECOVERY_MEMORY}
     image = database_image()
+    synthetic_v1_images()
     info = json.loads(require(["docker", "info", "--format", "{{json .}}"]).stdout)
     if info["MemTotal"] < DB_MEMORY + RECOVERY_MEMORY:
         raise Refused(
