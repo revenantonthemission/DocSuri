@@ -82,20 +82,20 @@ afterEach(() => {
   window.localStorage.clear();
 });
 describe('shared shell research contribution', () => {
-  // Each waits up to 5 s for the job read, so the default 5 s test bound (the Next app's
-  // `pnpm run test`) is too short for it; the U4 lane's own config already allows 10 s.
+  // Each waits for the job read, which on a loaded runner (the U2 lane runs this file
+  // too) has passed 5 s; the wait and the test bound leave room above that.
   it('follows a same-document recovery URL through the current owner workspace without creating work', async () => {
     const calls = server();
     render(<App />);
     await screen.findByTestId('logout');
     keepJobLink({ jobId: 'job-a', contextId: 'context-a', kind: 'novelty-analysis' });
     fireEvent(window, new HashChangeEvent('hashchange'));
-    await screen.findByText(/접수됨/, {}, { timeout: 5000 });
+    await screen.findByText(/접수됨/, {}, { timeout: 12_000 });
     expect(screen.getByTestId('workspace-novelty')).toBeVisible();
     expect(
       calls.filter((call) => call.path.startsWith('/api/v2/c07/')).map((call) => call.path),
     ).toEqual(['/api/v2/c07/read-research-job']);
-  }, 15_000);
+  }, 20_000);
   it('mounts degraded research and novelty with explicit capability and synthetic limitations', async () => {
     server(true, ['account.controls', 'research', 'novelty'], 'degraded');
     render(<App />);
@@ -147,14 +147,14 @@ describe('shared shell research contribution', () => {
     keepJobLink({ jobId: 'job-a', contextId: 'context-a', kind: 'novelty-analysis' });
     const calls = server();
     render(<App />);
-    await screen.findByText(/접수됨/, {}, { timeout: 5000 });
+    await screen.findByText(/접수됨/, {}, { timeout: 12_000 });
     expect(screen.getByTestId('workspace-novelty')).toBeVisible();
     expect(
       calls.filter((item) => item.path.startsWith('/api/v2/c07/')).map((item) => item.path),
     ).toEqual(['/api/v2/c07/read-research-job']);
     await userEvent.click(screen.getByTestId('logout'));
     expect(window.location.hash).toBe('');
-  }, 15_000);
+  }, 20_000);
   it('keeps shared light/dark appearance and keyboard navigation available in research', async () => {
     server();
     render(<App />);
