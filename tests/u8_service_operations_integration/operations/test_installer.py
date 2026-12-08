@@ -3369,6 +3369,22 @@ def test_the_installation_checks_the_runtime_clients_and_their_libpq(stage):
     assert decided(libpq=[own, outside])[0] is False
     assert decided(libpq=[outside, own])[0] is False
     assert decided(libpq=[own, str(runtime / "lib" / "libpq.5.16.dylib")])[0] is True
+    # A name that only starts with the runtime's path as a string does not pass: `..`
+    # out of the runtime, and a symlink under the runtime that points outside it.
+    assert decided(libpq=str(runtime) + "/../elsewhere/lib/libpq.5.dylib")[0] is False
+    assert decided(libpq=str(runtime / "lib" / ".." / ".." / "libpq.5.dylib"))[0] is False
+    outside_folder = runtime.parent / (runtime.name + "-outside")
+    outside_folder.mkdir(parents=True, exist_ok=True)
+    (outside_folder / "libpq.5.dylib").write_bytes(b"")
+    (runtime / "lib").mkdir(parents=True, exist_ok=True)
+    link = runtime / "lib" / "libpq.5.linked.dylib"
+    link.symlink_to(outside_folder / "libpq.5.dylib")
+    assert decided(libpq=str(link))[0] is False
+    # A symlink that stays inside the runtime still passes.
+    (runtime / "lib" / "libpq.5.16.dylib").write_bytes(b"")
+    inner = runtime / "lib" / "libpq.5.inner.dylib"
+    inner.symlink_to(runtime / "lib" / "libpq.5.16.dylib")
+    assert decided(libpq=str(inner))[0] is True
 
 
 # --- the standalone `verify` word (the person's decision of 2026-11-22, "Yes, fix it now") --

@@ -518,7 +518,10 @@ def topics_parts(transactions, entry, corpus, inherited_worker, *, policy, mail,
     router = APIRouter()
     router.include_router(topics_router(transactions, entry=entry, service=service))
     router.include_router(settings_router(transactions, entry=entry))
-    router.include_router(unsubscribe_router(unsubscribe))
+    # While admission is maintainer-only the cancellation page shows the maintenance
+    # notice (NFR1.3, BR6.4), read from the entry's admission at each request.
+    router.include_router(unsubscribe_router(
+        unsubscribe, maintainer_only=lambda: maintainer_only(entry)))
     return {
         "service": service,
         "delivery": delivery,
@@ -684,3 +687,9 @@ def first_export_previews(composition):
     repository = export["repository"]
     return FirstExportPreviews(repository, StoreContentPort(repository), operations["activation"],
                                clock=composition.clock)
+
+
+def maintainer_only(entry) -> bool:
+    """Whether the entry's admission is maintainer-only now (`u8_routes.with_admission`
+    reads the same state for the capability answer)."""
+    return getattr(getattr(entry, "admission", None), "state", None) == "maintainer-only"

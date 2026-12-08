@@ -204,7 +204,7 @@ def export_status(oldest_accepted, oldest_unknown=None, failed=0, succeeded=0) -
     }
 
 
-def test_export_and_digests_become_degraded_at_their_bounds(transactions, clock):
+def test_export_and_digests_become_degraded_at_their_bounds(realm, clock):
     bound = SYNTHETIC_OPERATIONS.export_degraded_after_seconds
     assert p.export_outcome(export_status(bound), SYNTHETIC_OPERATIONS).outcome == "available"
     late = p.export_outcome(export_status(bound + 1, failed=1, succeeded=3),
@@ -220,6 +220,18 @@ def test_export_and_digests_become_degraded_at_their_bounds(transactions, clock)
     accepted = p.export_outcome(export_status(None, oldest_unknown=1), SYNTHETIC_OPERATIONS,
                                 accepted_seconds=bound + 1)
     assert (accepted.outcome, accepted.reason) == ("degraded", "export-effect-late")
+    # U6's two ages still decide when they are larger, with an acceptance age present
+    # and under the bound (U8 unit-test-instructions, NFR9.2, export).
+    for larger in (export_status(bound + 1), export_status(None, oldest_unknown=bound + 1)):
+        decided = p.export_outcome(larger, SYNTHETIC_OPERATIONS, accepted_seconds=1)
+        assert (decided.outcome, decided.reason) == ("degraded", "export-effect-late")
+        assert p.export_outcome(larger, SYNTHETIC_OPERATIONS,
+                                accepted_seconds=bound).outcome == "degraded"
+    # And all three at or under the bound stay available, whichever is the largest.
+    for ages in ((bound, 1, 1), (1, bound, 1), (1, 1, bound)):
+        assert p.export_outcome(export_status(ages[0], oldest_unknown=ages[1]),
+                                SYNTHETIC_OPERATIONS,
+                                accepted_seconds=ages[2]).outcome == "available"
     late_by = SYNTHETIC_OPERATIONS.digest_late_seconds
     assert p.digest_outcome({"oldest": late_by, "unscheduled": 0, "failed": 0, "terminal": 0},
                             SYNTHETIC_OPERATIONS).outcome == "available"
@@ -232,12 +244,16 @@ def test_export_and_digests_become_degraded_at_their_bounds(transactions, clock)
                             SYNTHETIC_OPERATIONS)
     assert (bare.outcome, bare.reason, bare.limitations, bare.total_count) == (
         "degraded", "digest-delivery-late", ("digest-delivery-late",), 1)
-    # The realm's own stores answer through each owner's login.
-    for producer in (p.ExportProducer(transactions, SYNTHETIC_OPERATIONS),
-                     p.DigestProducer(transactions, SYNTHETIC_OPERATIONS)):
-        observed = producer.observe(clock())
-        assert observed.outcome in ("available", "degraded")
-        assert observed.total_count >= observed.error_count >= 0
+    # A stand-in database of its own answers through each owner's login (U8 unit-test
+    # instructions, the digest tests: never the realm's shared stores).
+    from tests.u8_service_operations_integration.host_flows import production_stand_in
+
+    with production_stand_in(realm) as standin:
+        for producer in (p.ExportProducer(standin.transactions, SYNTHETIC_OPERATIONS),
+                         p.DigestProducer(standin.transactions, SYNTHETIC_OPERATIONS)):
+            observed = producer.observe(clock())
+            assert observed.outcome in ("available", "degraded")
+            assert observed.total_count >= observed.error_count >= 0
 
 
 PENDING = ("prepared", "sending", "unknown")  # the states `DIGEST_RUNS` names as pending
@@ -282,13 +298,14 @@ def zone_snapshot(zone: str) -> dict:
     return {"timeZone": zone, "languageId": "en", "presentationLevelId": "standard"}
 
 
-def digest_topic(conn, key: str, *, owner=None, cadence: str = "daily",
+def digest_topic(conn, key: str, *, owner, cadence: str = "daily",
                  time: str = "09:00", day: str | None = None):
-    """A followed topic with its settings, through the topics login. An owner id with
-    no account or settings row behind it is listed by no due read."""
+    """A followed topic with its settings, through the topics login, owned by an
+    account from `standin_account(standin, ..., grant=False)` (U8 unit-test
+    instructions, the digest tests): never a made-up owner id."""
     topic = uuid4()
     conn.execute("INSERT INTO topics.followed_topic(id,account_id,topic_key,display_name)"
-                 " VALUES(%s,%s,%s,%s)", (topic, owner or uuid4(), f"digest-{key}",
+                 " VALUES(%s,%s,%s,%s)", (topic, owner, f"digest-{key}",
                                           f"Digest {key}"))
     conn.execute("INSERT INTO topics.digest_settings(id,topic_id,cadence,"
                  "delivery_time_local,delivery_day,content_window_days) "
@@ -331,14 +348,18 @@ def test_digests_degrade_and_count_from_their_stored_runs(realm):
     it, the oldest first, and the failed and terminal counts from each run's last move
     within the 24 hours to `now`: a run moved after `now` is not counted."""
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     ahead = dt.datetime.now(dt.UTC).date() + 30 * DAY
     utc_zone = zone_snapshot("UTC")
     older, younger = utc(ahead, 7, 30), utc(ahead + 5 * DAY, 6, 10)
     with production_stand_in(realm) as standin:
+        owner = standin_account(standin, "digest-counts", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
-            topics = {key: digest_topic(conn, key) for key in ("b", "a")}
+            topics = {key: digest_topic(conn, key, owner=owner) for key in ("b", "a")}
             runs = write_digest_runs(conn, topics["b"], [
                 ("B1", ahead, DIGEST_CONTENT, ("sending", "unknown"))],
                 snapshot=utc_zone, instants={"B1": older})
@@ -376,17 +397,21 @@ def test_a_re_set_run_counts_from_its_recorded_instant_in_every_pending_state(re
     import itertools
 
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     today = dt.datetime.now(dt.UTC).date()
     instants = {"three days back": utc(today - 3 * DAY, 7, 30),
                 "two days ahead": utc(today + 2 * DAY, 7, 30)}
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
+        owner = standin_account(standin, "digest-re-set", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             for state, change, when in itertools.product(PENDING, RESETS, instants):
                 case, instant = (state, change, when), instants[when]
-                topic = digest_topic(conn, uuid4().hex[:12])
+                topic = digest_topic(conn, uuid4().hex[:12], owner=owner)
                 run = write_digest_runs(
                     conn, topic, [("R", instant.date(), DIGEST_CONTENT, STEPS_TO[state])],
                     snapshot=zone_snapshot("UTC"), instants={"R": instant})["R"]
@@ -401,14 +426,19 @@ def test_a_late_prepared_run_counts_from_its_scheduled_instant_not_its_preparati
     """L4-9: a run prepared days after its scheduled instant carries that lateness from
     the instant, so it is late the second it is written, and on time once it is sent."""
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     instant = utc(dt.datetime.now(dt.UTC).date() - 3 * DAY, 7, 30)
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
+        owner = standin_account(standin, "digest-late-prepared", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             late = write_digest_runs(
-                conn, digest_topic(conn, "late"), [("L1", instant.date(), DIGEST_CONTENT, ())],
+                conn, digest_topic(conn, "late", owner=owner),
+                [("L1", instant.date(), DIGEST_CONTENT, ())],
                 snapshot=zone_snapshot("UTC"), instants={"L1": instant})["L1"]
             assert instant + 2 * HOUR + SECOND < late["created_at"]
             assert_late_bounds(seen, instant)
@@ -421,20 +451,25 @@ def test_the_oldest_pending_run_is_the_one_counted(realm):
     """L4-9: of two pending runs the older instant decides, and the younger once the
     older run is sent."""
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     today = dt.datetime.now(dt.UTC).date()
     older, younger = utc(today - 5 * DAY, 7, 30), utc(today - 2 * DAY, 6, 10)
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
+        owner = standin_account(standin, "digest-oldest", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             # The younger run is written first, so neither insertion order decides.
             write_digest_runs(
-                conn, digest_topic(conn, "younger"),
+                conn, digest_topic(conn, "younger", owner=owner),
                 [("Y", younger.date(), DIGEST_CONTENT, ("sending", "unknown"))],
                 snapshot=zone_snapshot("UTC"), instants={"Y": younger})
             first = write_digest_runs(
-                conn, digest_topic(conn, "older"), [("O", older.date(), DIGEST_CONTENT, ())],
+                conn, digest_topic(conn, "older", owner=owner),
+                [("O", older.date(), DIGEST_CONTENT, ())],
                 snapshot=zone_snapshot("UTC"), instants={"O": older})["O"]
             assert_late_bounds(seen, older)
             move_run(conn, first["id"], "sending", "sent")
@@ -446,15 +481,19 @@ def test_a_pending_run_with_no_recorded_instant_is_never_hidden(realm):
     """L4-9: a pending run that holds no scheduled instant reads late at every `now`, in
     each pending state, and no longer once it is terminal."""
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     past = dt.datetime.now(dt.UTC).date() - 3 * DAY
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
+        owner = standin_account(standin, "digest-no-instant", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             for state in PENDING:
                 bare = write_digest_runs(
-                    conn, digest_topic(conn, f"bare-{state}"),
+                    conn, digest_topic(conn, f"bare-{state}", owner=owner),
                     [("N", past, DIGEST_CONTENT, STEPS_TO[state])],
                     snapshot=zone_snapshot("UTC"), no_instant=("N",))["N"]
                 stored = conn.execute("SELECT state, scheduled_at FROM topics.digest_run "
@@ -718,14 +757,18 @@ def test_terminal_runs_never_count_as_pending_however_many_there_are(realm):
     """L3-2, L4-9: 300 terminal runs months back, none with a recorded instant, count
     in the terminal total and neither as late nor as pending runs without an instant."""
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     past = dt.datetime.now(dt.UTC).date() - 3 * DAY
     with production_stand_in(realm) as standin:
+        owner = standin_account(standin, "digest-terminal", grant=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             moved = []
             for key in ("t1", "t2", "t3"):
-                topic = digest_topic(conn, key)
+                topic = digest_topic(conn, key, owner=owner)
                 runs = write_digest_runs(conn, topic, [
                     (str(offset), past - offset * DAY, "[]", ("empty",))
                     for offset in range(103, 3, -1)], snapshot=zone_snapshot("UTC"))
@@ -851,7 +894,9 @@ def test_the_runtime_source_reads_tags_and_repins_with_keep_alive_minus_one():
     source.repin("bge-m3:latest", keep_alive=-1)
     body = json.loads(requests[-1].content)
     assert requests[-1].url.path == "/api/embed"
-    assert body == {"model": "bge-m3:latest", "input": "", "keep_alive": -1}
+    assert body == {"model": "bge-m3:latest", "input": "search", "keep_alive": -1}
+    # A one-word embedding (performance-design.md:122), never an empty input.
+    assert len(body["input"].split()) == 1
     assert str(requests[0].url).startswith("http://127.0.0.1:11434/")
 
 
