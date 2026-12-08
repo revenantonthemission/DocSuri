@@ -136,7 +136,8 @@ def test_the_fixed_order_and_every_record_closed(setting):
     assert setting["journey"].read_state("profile.json")["backupVolume"] == {
         "identity": IDENTITY, "mount": setting["mount"]}
     # Every record with files on the lost volume is closed; the new set and copy are not.
-    assert result["closed"] == 3 and "takeFailed" not in result
+    assert "takeFailed" not in result, {"takeFailed": result.get("takeFailed")}
+    assert result["closed"] == 3
     assert "retiredWithVolumeAt" in ledger.get("backup-set", backup["backupId"])
     assert "retiredWithVolumeAt" in copies.get(snapshot["copyId"])
     [taken] = new_sets(setting)

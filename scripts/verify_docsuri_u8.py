@@ -2419,7 +2419,8 @@ TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
 # A request record's fixed classifications as an assertion prints them: its state and
 # its `failed:`/`unknown:`/`refused:` evidence keys. Nothing else of the message.
 CLASSIFICATION = re.compile(
-    r"'state': '([a-z-]{1,32})'|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'")
+    r"'(?:state|takeFailed)': '([a-z0-9-]{1,64})'"
+    r"|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'")
 
 
 def failed_case(case) -> str:

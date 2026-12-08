@@ -85,6 +85,29 @@ def _never() -> str | None:
     return None
 
 
+# pg_dump's (or `docker exec`'s) standard error, read only to choose one fixed reason key:
+# the text itself is never kept, as no refusal carries free text.
+DUMP_FAILURES = (
+    (("too many connections", "remaining connection slots"), "dump-failed-connections"),
+    (("lock timeout", "could not obtain lock"), "dump-failed-lock-timeout"),
+    (("resource temporarily unavailable", "cannot fork", "could not fork",
+      "pids limit", "oci runtime exec failed"), "dump-failed-process-limit"),
+    (("connection refused", "could not connect", "no such file or directory"),
+     "dump-failed-connect"),
+    (("password authentication failed", "permission denied"), "dump-failed-permission"),
+    (("does not exist",), "dump-failed-missing"),
+    (("no space left",), "dump-failed-space"),
+)
+
+
+def dump_failure(stderr: bytes) -> str:
+    text = stderr[-4096:].decode("utf-8", "replace").lower()
+    for needles, reason in DUMP_FAILURES:
+        if any(needle in text for needle in needles):
+            return reason
+    return "dump-failed"
+
+
 @dataclass(frozen=True)
 class RestoreWatch:
     """How a running restore is watched: `reason()` answers None or why to stop; `end()`
@@ -142,7 +165,7 @@ class PgTools:
         completed = self._run("pg_dump", ["-Fc", "--no-password", "-d", target],
                               stdout=sink, seconds=DUMP_SECONDS)
         if completed.returncode != 0:
-            raise AgentRefused("dump-failed")
+            raise AgentRefused(dump_failure(completed.stderr or b""))
 
     def toc_entries(self, archive: Path) -> list[str]:
         """The archive's table of contents as `pg_restore -l` prints it, line by line."""
