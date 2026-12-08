@@ -146,6 +146,19 @@ def test_the_lifecycle_worker_runs_only_u8s_lifecycle_service(composed):
                        set_aside=lambda *args: None)
 
 
+def _selection_state(connect, plain, request, claimed) -> str:
+    """Counts only (fixed words): what the pass claimed, whether the built selection still
+    reads the request, and how its scopes stand, so a failure names which changed."""
+    with connect("accounts") as conn:
+        row = conn.execute(
+            "SELECT count(*) FILTER (WHERE lease_until>clock_timestamp()) AS leased,"
+            "count(*) FILTER (WHERE disposition='complete') AS complete,"
+            "max(attempts) AS attempts FROM accounts.lifecycle_scope WHERE request_id=%s",
+            (request,)).fetchone()
+    return (f"claimed-{len(claimed)}-open-{len(plain._open_requests(4))}"
+            f"-leased-{row['leased']}-complete-{row['complete']}-attempts-{row['attempts']}")
+
+
 def test_a_plain_worker_leaves_the_three_parts_blocked(composed, connect, realm):
     """U2's built table has none of the three complete-realm participants, so each of
     their parts is acknowledged without evidence (`required-scope-evidence-unavailable`).
@@ -186,7 +199,8 @@ def test_a_plain_worker_leaves_the_three_parts_blocked(composed, connect, realm)
         assert not set(THREE) & set(plain.participants)
         assert [str(row["id"]) for row in plain._open_requests(4)] == [request]
         plain.run_once(limit=1)
-        assert [str(item) for item in claimed] == [request] * len(THREE)
+        assert [str(item) for item in claimed] == [request] * len(THREE), {
+            "state": _selection_state(connect, plain, request, claimed)}
         assert acknowledged == [(name, None, "required-scope-evidence-unavailable")
                                 for name in THREE]
     finally:
