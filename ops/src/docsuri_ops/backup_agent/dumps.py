@@ -88,6 +88,8 @@ def _never() -> str | None:
 # pg_dump's (or `docker exec`'s) standard error, read only to choose one fixed reason key:
 # the text itself is never kept, as no refusal carries free text.
 DUMP_FAILURES = (
+    (("fatal error: out of memory", "cannot allocate", "failed to reserve"),
+     "dump-failed-memory"),
     (("too many connections", "remaining connection slots"), "dump-failed-connections"),
     (("lock timeout", "could not obtain lock"), "dump-failed-lock-timeout"),
     (("resource temporarily unavailable", "cannot fork", "could not fork",
@@ -100,6 +102,8 @@ DUMP_FAILURES = (
 )
 # The same for `pg_restore -l` reading an archive's table of contents.
 TOC_FAILURES = (
+    (("fatal error: out of memory", "cannot allocate", "failed to reserve"),
+     "toc-unreadable-memory"),
     (("resource temporarily unavailable", "cannot fork", "could not fork",
       "pids limit", "oci runtime exec failed"), "toc-unreadable-process-limit"),
     (("did not find magic string", "not a valid archive", "unrecognized file format"),
@@ -108,7 +112,6 @@ TOC_FAILURES = (
      "toc-unreadable-truncated"),
     (("unsupported version", "version"), "toc-unreadable-version"),
     (("no space left",), "toc-unreadable-space"),
-    (("out of memory", "cannot allocate"), "toc-unreadable-memory"),
 )
 
 
@@ -118,15 +121,6 @@ def classified(stderr: bytes, table: tuple, default: str) -> str:
         if any(needle in text for needle in needles):
             return reason
     return default
-
-
-def _toc_unclassified(completed) -> str:
-    """TEMPORARY (CI diagnosis of PR #57's intermittent toc-unreadable): the exit code and
-    the first words of standard error, lower-cased and reduced to a key's characters.
-    The realm is synthetic; remove once the cause is known."""
-    words = re.sub(r"[^a-z]+", "-", (completed.stderr or b"")[-300:].decode(
-        "utf-8", "replace").lower()).replace("pg-restore-error-", "").strip("-")
-    return f"toc-exit-{min(completed.returncode, 255)}-{words}"[:64].rstrip("-")
 
 
 def dump_failure(stderr: bytes) -> str:
@@ -198,7 +192,7 @@ class PgTools:
             completed = self._run("pg_restore", ["-l"], stdin=source, seconds=STATEMENT_SECONDS)
         if completed.returncode != 0:
             raise AgentRefused(classified(completed.stderr or b"", TOC_FAILURES,
-                                          _toc_unclassified(completed)))
+                                          f"toc-unreadable-exit-{min(completed.returncode, 255)}"))
         return completed.stdout.decode("utf-8", "replace").splitlines()
 
     def toc_tables(self, archive: Path) -> set[str]:

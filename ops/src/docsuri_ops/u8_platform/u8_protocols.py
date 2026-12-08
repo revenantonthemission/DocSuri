@@ -78,6 +78,8 @@ DATABASE_LIMITS = {"rehearsal": 2, "import": 1, "scratch": 1}
 # `Operator` refuses a standing actor every other destructive operation, any copy
 # disposal, and a restore of any other target, before anything is bound.
 STANDING_REMOVAL = "platform.database.remove"
+# A composed realm's bounded child: room for the Docker CLI (see `Operator._address_space`).
+REALM_ADDRESS_SPACE_BYTES = 4 * 1024 * 1024 * 1024
 STANDING_REMOVAL_TARGETS = ("database-rehearsal", "database-import", "database-scratch")
 # The person's decisions of 2026-10-25 ("Production restore only in person") and of
 # 2026-10-26 ("Give restore its own grant"): the scheduler's restore is a grant of its own
@@ -673,7 +675,7 @@ class Operator:
             operation_name=operation, target_id=target, token=token,
             effect_kind=protocol.effect_kind, input_hash=digest,
             deadline_seconds=protocol.deadline_seconds, injected_fault=injected_fault,
-            address_space_bytes=protocol.address_space_bytes, adapter_module=BOUNDED_CHILD,
+            address_space_bytes=self._address_space(protocol), adapter_module=BOUNDED_CHILD,
         )
         settle, disposition, refs = outcome.as_receipt_fields()
         settled = self.store.settle_operation(operation_id=str(binding["operationId"]),
@@ -683,6 +685,17 @@ class Operator:
         if outcome.error:
             result["refusal"] = str(outcome.error.get("message", "refused"))
         return result
+
+    def _address_space(self, protocol: U8Protocol) -> int:
+        """The bounded child's address-space limit. Production keeps the protocol's own.
+        A composed realm reaches its database's client programs through `docker exec`,
+        and the Docker CLI's Go runtime reserves more address space than a native client:
+        under a 1 GiB limit it fails about one call in twenty ("fatal error: out of
+        memory", exit 2), which CI showed as intermittent backup refusals. The realm's
+        child therefore gets at least `REALM_ADDRESS_SPACE_BYTES`."""
+        if self.profile.is_production:
+            return protocol.address_space_bytes
+        return max(protocol.address_space_bytes, REALM_ADDRESS_SPACE_BYTES)
 
     @staticmethod
     def _standing_scope(protocol: U8Protocol, target: str, inputs: dict) -> None:
