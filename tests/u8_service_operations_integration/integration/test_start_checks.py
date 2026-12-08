@@ -358,7 +358,8 @@ def test_a_stopped_start_ends_its_waits(realm):
     # that can pass 15 s. `join` returns as soon as the start ends.
     thread.join(60)
     assert startup.state == "stopped" and startup.composition is None, {
-        "state": startup.state, "check": startup.check, "alive": thread.is_alive()}
+        "state": startup.state, "check": startup.check, "errorType": startup.detail,
+        "alive": thread.is_alive()}
 
 
 # --- 4. A contribution whose schema digest differs ------------------------------------

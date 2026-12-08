@@ -2435,7 +2435,9 @@ TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
 # its `failed:`/`unknown:`/`refused:` evidence keys. Nothing else of the message.
 CLASSIFICATION = re.compile(
     r"'(?:state|takeFailed)': '([a-z0-9-]{1,64})'"
-    r"|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'")
+    r"|'((?:failed|unknown|refused):[a-z0-9:-]{1,64})'"
+    # An exception's class name (an identifier), never its message.
+    r"|'errorType': '([A-Z][A-Za-z0-9]{0,63})'")
 
 
 def failed_case(case) -> str:
@@ -2447,7 +2449,7 @@ def failed_case(case) -> str:
     text = "" if detail is None else (detail.text or "")
     lines = TEST_LINE.findall(text)
     where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
-    found = [a or b for a, b in CLASSIFICATION.findall(text)]
+    found = [a or b or c for a, b, c in CLASSIFICATION.findall(text)]
     marks = f" [{' '.join(dict.fromkeys(found[:8]))}]" if found else ""
     return f"{case.get('classname', '')}::{case.get('name', '')}{where}{marks}"
 
