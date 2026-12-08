@@ -120,6 +120,15 @@ def classified(stderr: bytes, table: tuple, default: str) -> str:
     return default
 
 
+def _toc_unclassified(completed) -> str:
+    """TEMPORARY (CI diagnosis of PR #57's intermittent toc-unreadable): the exit code and
+    the first words of standard error, lower-cased and reduced to a key's characters.
+    The realm is synthetic; remove once the cause is known."""
+    words = re.sub(r"[^a-z]+", "-", (completed.stderr or b"")[-300:].decode(
+        "utf-8", "replace").lower()).replace("pg-restore-error-", "").strip("-")
+    return f"toc-exit-{min(completed.returncode, 255)}-{words}"[:64].rstrip("-")
+
+
 def dump_failure(stderr: bytes) -> str:
     return classified(stderr, DUMP_FAILURES, "dump-failed")
 
@@ -189,7 +198,7 @@ class PgTools:
             completed = self._run("pg_restore", ["-l"], stdin=source, seconds=STATEMENT_SECONDS)
         if completed.returncode != 0:
             raise AgentRefused(classified(completed.stderr or b"", TOC_FAILURES,
-                                          f"toc-unreadable-exit-{min(completed.returncode, 255)}"))
+                                          _toc_unclassified(completed)))
         return completed.stdout.decode("utf-8", "replace").splitlines()
 
     def toc_tables(self, archive: Path) -> set[str]:
