@@ -2415,6 +2415,21 @@ def lane_paths(lane: str) -> tuple[str, ...]:
     return tuple(f"{TEST_ROOT}/{folder}/{name}" for name in LANE_HALVES[folder][lane])
 
 
+TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
+
+
+def failed_case(case) -> str:
+    """A failed case's id and the test-file line it stopped at: a fixed location, never
+    the failure's message or values."""
+    detail = case.find("failure")
+    if detail is None:
+        detail = case.find("error")
+    text = "" if detail is None else (detail.text or "")
+    lines = TEST_LINE.findall(text)
+    where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
+    return f"{case.get('classname', '')}::{case.get('name', '')}{where}"
+
+
 def junit_counts(report: Path, evidence: dict) -> None:
     """Zero tests, any skip, any error or failure, or a missing/invalid report fails."""
     cases = None
@@ -2433,7 +2448,7 @@ def junit_counts(report: Path, evidence: dict) -> None:
         )
         # The ids of the cases that did not pass (fixed test names, never their output),
         # so a red run names what to look at without the preserved evidence.
-        failed = [f"{c.get('classname', '')}::{c.get('name', '')}" for c in cases
+        failed = [failed_case(c) for c in cases
                   if c.find("failure") is not None or c.find("error") is not None]
         if failed:
             evidence["failedTests"] = failed[:20]
