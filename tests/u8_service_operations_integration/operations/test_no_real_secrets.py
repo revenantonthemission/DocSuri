@@ -1137,7 +1137,7 @@ EXEMPT = {
     (_O + "test_root_jobs.py", 173, "Locked:                    No"):
         "diskutil's unlocked-volume answer",
     # A refused value under test, and a test id (rule (ii) takes no digits):
-    (_A + "test_template_lint.py", 141, "not hex"):
+    (_A + "test_template_lint.py", 164, "not hex"):
         "the refused non-hex value the keychain helper must reject",
     (T + "required_items.py", 218,
      "test_the_21st_attempt_from_one_address_is_refused_before_any_password"):
