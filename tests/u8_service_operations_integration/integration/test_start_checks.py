@@ -56,18 +56,6 @@ from backend.u8_workers import CompletePassIncomplete, CompleteWorker, bounded
 from tests.u8_service_operations_integration.host_flows import set_flag, signal_or_failure
 
 ROOT = Path(__file__).resolve().parents[3]
-def closed_port() -> int:
-    """A loopback port that answers nothing until the relay opens it: one the system
-    assigns free, never a realm address (15510 is the synthetic v1's PostgreSQL, which
-    the integration-carrying phases run)."""
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-RELAY_PORT = closed_port()
 
 
 def write_private(path: Path, payload: bytes) -> None:
@@ -280,10 +268,15 @@ class Relay:
 
     def __init__(self, target: int):
         self.target = target
-        self.listener: socket.socket | None = None
+        # The port is reserved from the start: bound but not listening, connections to it
+        # are refused (the database does not answer) and no other listener in the run can
+        # take it before `open` (a module-level free port could be, and was).
+        self.listener: socket.socket | None = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
 
     def open(self) -> None:
-        self.listener = socket.create_server(("127.0.0.1", RELAY_PORT))
+        self.listener.listen()
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self) -> None:
@@ -316,8 +309,8 @@ class Relay:
 
 
 def test_the_host_stays_live_and_not_ready_with_growing_waits_until_the_database_answers(realm):
-    profile = dataclasses.replace(realm, database_port=RELAY_PORT)
     relay = Relay(realm.database_port)
+    profile = dataclasses.replace(realm, database_port=relay.port)
     waits, observed = [], {}
     process: HostProcess | None = None
 
@@ -1213,8 +1206,8 @@ async def test_with_the_database_gone_reads_answer_retryably_and_ready_is_false(
     monkeypatch.setattr(u8_mail_outbox, "WAKE_SECONDS", 3600)
     caplog.set_level("INFO", logger=EVENTS_LOGGER)
     _, email = sign_in_account("sign-in-member")
-    profile = dataclasses.replace(realm, database_port=RELAY_PORT)
     relay = Relay(realm.database_port)
+    profile = dataclasses.replace(realm, database_port=relay.port)
     relay.open()
     process = HostProcess(Startup(lambda: profile, role="host"),
                           hosts=boundary_hosts(REALM_MANIFEST))
