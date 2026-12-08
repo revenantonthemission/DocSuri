@@ -1583,9 +1583,9 @@ ALLOWED: tuple[Listed, ...] = (
            "unconnected_repository: U5's allocation check refuses before any statement"),
     Listed(T + "integration/test_signed_in_search.py", 145, 145, STUB,
            "the realm check refuses before run is reached"),
-    Listed(T + "integration/test_u2_fail_closed.py", 221, 222, STUB,
+    Listed(T + "integration/test_u2_fail_closed.py", 208, 209, STUB,
            "a profile only: refused on its realm before any run"),
-    Listed(T + "integration/test_u2_fail_closed.py", 244, 244, STUB,
+    Listed(T + "integration/test_u2_fail_closed.py", 231, 231, STUB,
            "a profile only: refused on its realm before any run"),
     # Fixed-answer stubs for a refusal that real data cannot reach (your answer of
     # 2026-11-11, "Rewrite, keep two"): each answers only the fixed value its refusal

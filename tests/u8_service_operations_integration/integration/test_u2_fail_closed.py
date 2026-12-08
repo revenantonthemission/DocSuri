@@ -146,19 +146,6 @@ def test_the_lifecycle_worker_runs_only_u8s_lifecycle_service(composed):
                        set_aside=lambda *args: None)
 
 
-def _selection_state(connect, plain, request, claimed) -> str:
-    """Counts only (fixed words): what the pass claimed, whether the built selection still
-    reads the request, and how its scopes stand, so a failure names which changed."""
-    with connect("accounts") as conn:
-        row = conn.execute(
-            "SELECT count(*) FILTER (WHERE lease_until>clock_timestamp()) AS leased,"
-            "count(*) FILTER (WHERE disposition='complete') AS complete,"
-            "max(attempts) AS attempts FROM accounts.lifecycle_scope WHERE request_id=%s",
-            (request,)).fetchone()
-    return (f"claimed-{len(claimed)}-open-{len(plain._open_requests(4))}"
-            f"-leased-{row['leased']}-complete-{row['complete']}-attempts-{row['attempts']}")
-
-
 def test_a_plain_worker_leaves_the_three_parts_blocked(composed, connect, realm):
     """U2's built table has none of the three complete-realm participants, so each of
     their parts is acknowledged without evidence (`required-scope-evidence-unavailable`).
@@ -332,3 +319,23 @@ def test_an_ungranted_assistance_request_writes_no_usage(composed, connect, real
     with connect("usage") as conn:
         assert conn.execute("SELECT 1 FROM usage.entitlement WHERE account_id=%s",
                             (authority.account_id,)).fetchone() is None
+
+
+def _selection_state(connect, plain, request, claimed) -> str:
+    """Counts and fixed words only: what the pass claimed (c), whether the built selection
+    still reads the request (o), its scopes leased (l), complete (d) and most attempts (a),
+    whether the request's revision is still the account's (r) and the account's lifecycle
+    state (s), so a failure names which changed. Lowercase, digits and hyphens only."""
+    with connect("accounts") as conn:
+        row = conn.execute(
+            "SELECT count(*) FILTER (WHERE s.lease_until>clock_timestamp()) AS leased,"
+            "count(*) FILTER (WHERE s.disposition='complete') AS complete,"
+            "coalesce(max(s.attempts),0) AS attempts,"
+            "bool_and(r.revision=a.lifecycle_revision) AS current,"
+            "min(a.lifecycle_state) AS state "
+            "FROM accounts.lifecycle_request r JOIN accounts.account a ON a.id=r.account_id "
+            "LEFT JOIN accounts.lifecycle_scope s ON s.request_id=r.id WHERE r.id=%s",
+            (request,)).fetchone()
+    state = "".join(ch if ch.isalnum() else "-" for ch in str(row["state"]).lower())[:16]
+    return (f"c{len(claimed)}-o{len(plain._open_requests(4))}-l{row['leased']}"
+            f"-d{row['complete']}-a{row['attempts']}-r{int(bool(row['current']))}-s-{state}")
