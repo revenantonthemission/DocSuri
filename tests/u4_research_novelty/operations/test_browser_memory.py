@@ -28,7 +28,8 @@ def test_browser_coordinator_and_worker_inherit_tighter_heap(tmp_path, monkeypat
         "child:Number(child)}));"
     )
     outcome = runner.bounded_process(
-        [node, "-e", script], tmp_path / "node.log", seconds=5,
+        # Two Node start-ups; 5 s (2.5 s observed) was too short on a loaded 2-core runner.
+        [node, "-e", script], tmp_path / "node.log", seconds=30,
         companion=Companion(), companion_log=log,
     )
     assert outcome["exitCode"] == 0 and outcome["processStopped"]
