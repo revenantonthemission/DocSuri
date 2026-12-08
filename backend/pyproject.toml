@@ -53,7 +53,9 @@ dependencies = [
     # Lambda Runtime Interface Client — lets the dev CDK profile run this same image as the
     # scheduled-maintenance Lambdas (entrypoint `python -m awslambdaric` → backend.lambda_entry,
     # serverless-plan Phase 1-②). Inert under uvicorn/ECS.
-    "awslambdaric>=3.0",
+    # Linux only: the Lambda images are Linux, and 4.x publishes no macOS wheel, so the
+    # Mac mini release sync (`uv sync --no-build`) must not need it.
+    "awslambdaric>=3.0; sys_platform == 'linux'",
 ]
 
 [dependency-groups]

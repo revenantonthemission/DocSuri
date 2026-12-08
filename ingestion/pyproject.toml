@@ -3,7 +3,9 @@ name = "docsuri-ingestion"
 version = "0.1.0"
 description = "DocSuri U1 ingestion worker for arXiv harvesting, chunking, embedding, and indexing."
 readme = "README.md"
-requires-python = ">=3.11"
+# 3.11.5: soupsieve 4 (the fix for CVE-2026-126190, through beautifulsoup4) needs it,
+# and the closure audit reads every marker of the lock. CI runs 3.13.7.
+requires-python = ">=3.11.5"
 license = "MIT"
 dependencies = [
     "docsuri-shared",

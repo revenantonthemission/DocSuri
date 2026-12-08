@@ -2431,6 +2431,12 @@ def junit_counts(report: Path, evidence: dict) -> None:
             errors=sum(c.find("error") is not None for c in cases),
             skipped=sum(c.find("skipped") is not None for c in cases),
         )
+        # The ids of the cases that did not pass (fixed test names, never their output),
+        # so a red run names what to look at without the preserved evidence.
+        failed = [f"{c.get('classname', '')}::{c.get('name', '')}" for c in cases
+                  if c.find("failure") is not None or c.find("error") is not None]
+        if failed:
+            evidence["failedTests"] = failed[:20]
         if not cases or evidence["skipped"] or evidence["errors"] or evidence["failures"]:
             evidence["exitCode"] = evidence["exitCode"] or 1
     elif "invalidTestReport" not in evidence:
@@ -2906,6 +2912,7 @@ def safe_phase_summary(evidence):
             "sourceChangedDuringRun",
             "coverageTotalPercent",
             "durationSeconds",
+            "failedTests",
         )
         if key in evidence
     }

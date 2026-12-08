@@ -111,7 +111,13 @@ def test_a_dependency_without_a_wheel_fails(tmp_path):
         f'[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = ">=3.13"\n'
         f'dependencies = ["source-only"]\n[tool.uv]\npackage = false\n'
         f'[tool.uv.sources]\nsource-only = {{ path = "{package}" }}\n')
-    environment = {**release.sync_environment(project, uv=uv()), "UV_OFFLINE": "1"}
+    environment = release.sync_environment(project, uv=uv())
+    # The release's own CPython, installed before uv goes offline: the environment
+    # admits only managed interpreters (`UV_PYTHON_PREFERENCE=only-managed`), and an
+    # offline uv cannot download one, so without it the lock fails before any build.
+    subprocess.run([str(uv()), "python", "install", PYTHON_VERSION], env=environment,
+                   check=True, timeout=SECONDS, capture_output=True)
+    environment = {**environment, "UV_OFFLINE": "1"}
     locked = subprocess.run([str(uv()), "lock", "--project", str(project)], env=environment,
                             capture_output=True, timeout=SECONDS, check=False)
     assert locked.returncode == 0, locked.stderr.decode()[-1500:]

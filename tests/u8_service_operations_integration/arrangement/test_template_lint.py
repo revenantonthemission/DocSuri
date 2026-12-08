@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from docsuri_ops.arrangement import macos, render
-from docsuri_ops.arrangement.paths import Accounts, ArrangementPaths
+from docsuri_ops.arrangement.paths import Account, Accounts, ArrangementPaths
 
 ACCOUNTS = Accounts.standard()
 
@@ -68,6 +70,12 @@ def test_plutil_lints_every_launch_job_definition(rendered):
 def test_pfctl_parses_the_anchor_without_loading_it(rendered):
     paths, _ = rendered
     tools = macos.MacTools()
+    # `pfctl -n` resolves each `user` name while it parses, and the runner has none of
+    # DocSuri's accounts (the installer creates them in phase 1, before its own check).
+    # The same template, rendered with accounts every Mac has, is what is parsed here.
+    present = Accounts(service=Account("daemon", 1), models=Account("nobody", -2),
+                       database=Account("_www", 70))
+    paths.pf_anchor.write_bytes(render.render_pf_anchor(paths, present).content)
     assert tools.anchor_check(paths.pf_anchor) is True
     wrong = paths.pf_anchor.with_name("wrong")
     wrong.write_text("pass in quick on lo0 proto tcp to 127.0.0.1 port nonsense\n")
@@ -94,8 +102,23 @@ def test_the_adapter_reads_this_macs_tools(tmp_path):
     assert daemon is not None and daemon["uid"] != 0 and daemon["gid"] not in (None, 0)
     assert tools.run(["/usr/bin/id", "-u"], user=daemon["uid"], group=daemon["gid"]) == (
         f"{daemon['uid']}\n".encode())
-    assert tools.run(["/usr/bin/id", "-G"], user=daemon["uid"], group=daemon["gid"]).split() == [
-        str(daemon["gid"]).encode()]
+    # `id -G` cannot show it on macOS: getgroups() there reports the account's directory
+    # membership, not the list setgroups() left. The kernel's own check does: a file only
+    # root's group may read stays closed to the child, while one anyone may read opens.
+    shared = Path(tempfile.mkdtemp(prefix="docsuri-groups-", dir="/private/tmp"))
+    try:
+        os.chmod(shared, 0o711)
+        for name, mode in (("group-only", 0o040), ("anyone", 0o044)):
+            (shared / name).write_text(name)
+            os.chown(shared / name, 0, 0)
+            os.chmod(shared / name, mode)
+        assert tools.run(["/bin/cat", str(shared / "anyone")], user=daemon["uid"],
+                         group=daemon["gid"]) == b"anyone"
+        with pytest.raises(macos.ToolFailed):
+            tools.run(["/bin/cat", str(shared / "group-only")], user=daemon["uid"],
+                      group=daemon["gid"])
+    finally:
+        shutil.rmtree(shared)
     with pytest.raises(macos.ToolFailed):
         tools.run(["/usr/bin/false"])
     with pytest.raises(macos.ToolFailed):
