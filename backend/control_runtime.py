@@ -228,9 +228,11 @@ class ControlLoop:
                         await execution
                     self.status["passes"] += 1
                     self.status["state"] = "idle"
-                except Exception:
+                except Exception as failure:
                     self.status["failures"] += 1
                     self.status["state"] = "degraded"
+                    # The class only (a fixed name): readiness can say what keeps failing.
+                    self.status["lastError"] = type(failure).__name__
                 try:
                     await asyncio.wait_for(self.stopping.wait(), self.interval)
                 except TimeoutError:

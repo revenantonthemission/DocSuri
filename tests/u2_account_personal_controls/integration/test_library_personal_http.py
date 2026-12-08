@@ -85,7 +85,10 @@ def readiness_class(probe) -> str:
         body = probe.json()
     except ValueError:
         return f"readiness=unparsed-{probe.status_code}"
-    work = (body.get("backgroundWork") or {}).get("state", "absent")
+    background = body.get("backgroundWork") or {}
+    work = background.get("state", "absent")
+    if "lastError" in background:
+        work = f"{work}-{background['lastError']}"
     missing = ",".join(sorted(str(m) for m in body.get("missing", [])))[:120]
     return f"readiness=admitting-{str(body.get('admitting')).lower()}:work-{work}:missing-{missing}"
 
