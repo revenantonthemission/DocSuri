@@ -346,7 +346,14 @@ def test_the_host_stays_live_and_not_ready_with_growing_waits_until_the_database
 
 
 def test_a_stopped_start_ends_its_waits(realm):
-    profile = dataclasses.replace(realm, database_port=RELAY_PORT)
+    import socket
+
+    # Hold the port bound but not listening for the whole test: connections are refused
+    # and no other listener (another module's relay or server that drew the same free
+    # port at import) can take it, so the start can only wait.
+    hold = socket.socket()
+    hold.bind(("127.0.0.1", 0))
+    profile = dataclasses.replace(realm, database_port=hold.getsockname()[1])
     startup = Startup(lambda: profile, role="workers")
     thread = threading.Thread(target=startup.run)
     thread.start()
@@ -360,6 +367,7 @@ def test_a_stopped_start_ends_its_waits(realm):
     assert startup.state == "stopped" and startup.composition is None, {
         "state": startup.state, "check": startup.check, "errorType": startup.detail,
         "alive": thread.is_alive()}
+    hold.close()
 
 
 # --- 4. A contribution whose schema digest differs ------------------------------------
