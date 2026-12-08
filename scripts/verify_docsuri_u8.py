@@ -2608,6 +2608,18 @@ def prepare_web(path: Path) -> dict:
     return {**result, "seconds": round(time.monotonic() - started, 1)}
 
 
+def v1_progress() -> dict | None:
+    """The synthetic v1's last recorded `v1-up` step: a fixed name and its seconds."""
+    try:
+        value = json.loads(private_bytes(RUN / "v1" / "up-progress.json", maximum=4096))
+    except (OSError, ValueError):
+        return None
+    step, seconds = value.get("step"), value.get("seconds")
+    if not isinstance(step, str) or not re.fullmatch(r"[a-z-]{1,32}", step):
+        return None
+    return {"step": step, "seconds": seconds if isinstance(seconds, (int, float)) else None}
+
+
 def run_v1(word: str, path: Path) -> dict:
     """`v1-up` or `v1-down`: the synthetic v1 (`scripts/u8_synthetic_v1.py`) under the
     phase bound, with its evidence; the supervisor it starts outlives the phase."""
@@ -2660,7 +2672,7 @@ def run_v1(word: str, path: Path) -> dict:
     private_json(RUN / f"{word}-evidence-{time.time_ns()}.json", evidence)
     print(json.dumps({key: evidence[key] for key in ("phase", "exitCode", "failureCategory",
                                                         "durationSeconds")}
-                     | {"result": result, "refusal": refusal,
+                     | {"result": result, "refusal": refusal, "lastStep": v1_progress(),
                         "webBuildSeconds": (build or {}).get("seconds"),
                         "supervision": {key: supervision.get(key) for key in (
                             "reason", "exitCode", "elapsedSeconds", "peakRssBytes")}}))

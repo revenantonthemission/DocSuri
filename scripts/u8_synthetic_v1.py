@@ -849,26 +849,46 @@ def wire_driver(secret: dict) -> None:
 # --- the words ----------------------------------------------------------------------------------
 
 
+PROGRESS = STATE / "up-progress.json"
+
+
+def progress(step: str, began: float) -> None:
+    """The step `v1-up` is on and the seconds since it began (fixed step names only), so
+    the tool can name where a run past its bound stopped."""
+    with contextlib.suppress(OSError):
+        write_private(PROGRESS, {"step": step, "seconds": round(time.monotonic() - began, 1)})
+
+
 def v1_up(environment: Path) -> dict:
     deadline = time.monotonic() + UP_SECONDS
+    began = time.monotonic()
     value = run_identity(environment)
     run_id = value["runId"]
     private_folder(STATE)
     head = commit()
+    progress("preflight", began)
     resources = preflight(run_id)
+    progress("build-web", began)
     web = build_web(head, seconds=max(1.0, deadline - time.monotonic()))
     secret = credentials(run_id)
+    progress("start-data-plane", began)
     containers = start_data_plane(run_id, secret)
+    progress("wait-data-plane", began)
     wait_data_plane(secret, max(1.0, deadline - time.monotonic()))
+    progress("migrate", began)
     applied = migrate_v1(secret)
+    progress("load-data", began)
     data = load_data(secret, run_id)
     create_reader(secret)
+    progress("wire-agent", began)
     agent = wire_agent(run_id, secret)
     wire_driver(secret)
+    progress("start-supervisor", began)
     pid = start_supervisor(environment)
     operation = f"v1-up:{time.time_ns()}"
     for label in (API_LABEL, WEB_LABEL):
         set_wanted(label, "running", operation)
+    progress("wait-services", began)
     services = wait_services("running", operation, max(1.0, deadline - time.monotonic()))
     write_private(STATE / "state.json", {"runId": run_id, "commit": head,
                                          "worktree": web["worktree"], "supervisor": pid})
