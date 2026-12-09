@@ -29,6 +29,10 @@ them; one JSON line answers `{"ok": true, "result": …}` or `{"ok": false, "rea
 - `exports` `{accountId}`: a synthetic account's export approvals and effects with their
   states and their invalidation or outcome reasons, read only;
 - `job` `{jobId}`: one research job's state and its artifact count, read only;
+- `orcid-link` `{accountId, action}`: `add` gives a fixture account an ORCID identity link
+  of its own (a subject no provider stand-in answers with), as `seed_google_link` gives
+  memberB its Google one, and answers its `linkId`; `remove` deletes the links `add` made.
+  The isolation journey's owner then holds an ORCID link to read (U8 plan Step 43);
 - `stage` `{word, …}`: a word of the cutover stage the migration and cutover journeys run
   against (`tests/u8_service_operations_integration/cutover_stage.py`), over its private
   socket in the run root.
@@ -491,10 +495,60 @@ def stage(document: dict) -> dict:
     return answer.get("result", {})
 
 
+ORCID_SOURCE = "isolation-journey"
+
+
+def orcid_link(document: dict) -> dict:
+    """A fixture account's own ORCID identity link, added or removed (see `orcid-link`)."""
+    from psycopg.types.json import Jsonb
+
+    from backend.local_profile import LocalProfile
+    from backend.transactions import OwnerTransactions
+
+    profile()  # the composed realm, never the production profile
+    action = document.get("action")
+    if action not in ("add", "remove"):
+        raise HarnessRefused("orcid-link takes the action add or remove")
+    try:
+        account = uuid.UUID(str(document.get("accountId")))
+    except ValueError:
+        raise HarnessRefused("orcid-link takes an account id") from None
+    if str(account) not in fixture_account_ids():
+        raise HarnessRefused("orcid-link changes only the run's fixture accounts")
+    transactions = OwnerTransactions(LocalProfile.load(RUN / "environment.json"),
+                                     process="maintenance")
+
+    def write(conn):
+        if action == "remove":
+            removed = conn.execute(
+                "DELETE FROM accounts.identity_link WHERE account_id=%s AND provider='orcid' "
+                "AND provenance->>'source'=%s RETURNING id", (account, ORCID_SOURCE)).fetchall()
+            return {"removed": len(removed)}
+        held = conn.execute(
+            "SELECT id,provenance FROM accounts.identity_link WHERE account_id=%s AND "
+            "provider='orcid'", (account,)).fetchone()
+        if held is not None:
+            if held["provenance"].get("source") != ORCID_SOURCE:
+                raise HarnessRefused("the account holds an ORCID link of its own")
+            return {"linkId": str(held["id"])}
+        identifier = uuid.uuid4()
+        conn.execute(
+            "INSERT INTO accounts.identity_link(id,account_id,provider,subject,provenance) "
+            "VALUES(%s,%s,'orcid',%s,%s)",
+            (identifier, account, f"u8-orcid-{identifier.hex[:24]}",
+             Jsonb({"source": ORCID_SOURCE, "profile": {}})))
+        return {"linkId": str(identifier)}
+
+    try:
+        return transactions.run("accounts", write)
+    finally:
+        transactions.close()
+
+
 WORDS = {"advance-clock": advance_clock, "clock": read_clock, "service": service,
          "recovery": recovery, "proof": proof, "tombstones": tombstones,
          "lifecycle": lifecycle, "job": job, "stage": stage, "digests": digests,
-         "exports": exports}
+         "exports": exports, "orcid-link": orcid_link}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -20,6 +20,7 @@ import {
   exportNoveltyTo,
   fixtures,
   go,
+  harness,
   isolationTable,
   login,
   logout,
@@ -46,7 +47,7 @@ import {
   plainRequest,
   reverseReads,
   sessionIds,
-  suggestionsByLink,
+  spendAssistance,
   type Probe,
 } from './isolation-probes';
 
@@ -210,8 +211,8 @@ function foreignAccounts(text: string, accountId: string): string[] {
 
 // --- The passes ----------------------------------------------------------------------------
 
-/** memberA's pass: every row answers its owner with its own data, except the rows the
- * table marks `notClaimed`, whose status is only recorded. */
+/** memberA's pass: every row answers its owner with its own data, except `notClaimed`
+ * rows (status recorded only) and switched-off rows, which refuse their owner too (503). */
 async function ownerPass(page: Page, accountId: string) {
   for (const row of PROBED) {
     const probe = probeOf(row);
@@ -222,7 +223,15 @@ async function ownerPass(page: Page, accountId: string) {
         continue;
       }
       const label = `${row.method} ${request.path} as its owner`;
+      if (row.kind === 'suspended') {
+        expect.soft(answer.status, `${label} is switched off for it too`).toBe(503);
+        continue;
+      }
       expect.soft(answer.status, label).toBe(200);
+      if (probe.holds)
+        expect
+          .soft(probe.holds.owner(answer.body), `${label} holds ${probe.holds.what}`)
+          .toBe(true);
       const text = JSON.stringify(answer.body);
       const markers = probe.markers?.() ?? [];
       for (const marker of markers) {
@@ -253,6 +262,8 @@ async function otherPass(page: Page, pass: string, accountId: string) {
         continue;
       }
       expect.soft(answer.status, label).toBe(200);
+      if (probe.holds)
+        expect.soft(probe.holds.other(answer.body), `${label}: not ${probe.holds.what}`).toBe(true);
       for (const marker of probe.markers?.() ?? [])
         expect.soft(text, `${label} holds none of the owner's records`).not.toContain(marker);
       expect.soft(foreignAccounts(text, accountId), `${label}: accounts`).toEqual([]);
@@ -516,6 +527,9 @@ test('[J03] memberA owns a topic, a research session and a ready novelty result'
   await startResearch(page);
   await makeLibraryRecords(page, account.password);
   await makeExportRecords(page);
+  const orcid = { accountId: account.accountId, action: 'add' };
+  owner.orcidLinkId = harness<{ linkId: string }>('orcid-link', orcid).linkId;
+  await spendAssistance(page);
   // Each of memberA's records reads for memberA, on every row of the table.
   await ownerPass(page, account.accountId);
   const assets = await readOwnerAssets(page, 'owner');
@@ -614,15 +628,6 @@ test('[J03] memberA sees none of memberB’s records either', async ({ page }) =
     expect.soft(shape(answer), `${label} answers as a made-up one`).toEqual(wanted);
     expect.soft(answer.status, `${label} is never read`).not.toBe(200);
   }
-  // The suggestions read with memberB's link answers its own owner as anyone: asked and
-  // reported, never claimed (the seventh probe that cannot fail).
-  const byLink = suggestionsByLink();
-  const suggestions = rowOf('suggestions');
-  const madeUp = shape(await ask(page, 'reverse', suggestions, byLink.madeUp));
-  const real = shape(await ask(page, 'reverse', suggestions, byLink.real));
-  notClaimed.push(
-    `POST ${suggestions.path} with an identityLinkId: memberB's ${real.join(' ')}, a made-up one ${madeUp.join(' ')}`,
-  );
   // memberA's own lists hold none of memberB's records.
   const foreign = [other.topicId, other.topicName, other.linkId, other.connectionId];
   for (const probe of ['topics', 'identityLinks', 'notionConnection', 'exportDestinations']) {
@@ -723,6 +728,7 @@ async function cleanUp(page: Page) {
   }
   await setPersonalization(page, 'revoked');
   await logout(page);
+  harness('orcid-link', { accountId: memberA.accountId, action: 'remove' });
   await login(page, memberB);
   await removeSavedPaper(page, other.savedPaperId);
   if (other.topicId) {
@@ -760,7 +766,7 @@ test('[J03] every owner row was asked as its owner, as the other member and sign
     }
     // The rows whose probe cannot fail in this realm: listed, and recorded as not claimed.
     const marked = PROBED.filter((row) => row.notClaimed !== undefined);
-    expect.soft(marked).toHaveLength(8);
+    expect.soft(marked).toHaveLength(2);
     await info.attach('isolation-not-claimed', {
       body: JSON.stringify({ rows: marked.map((row) => row.path), owner: notClaimed }, null, 2),
       contentType: 'application/json',
