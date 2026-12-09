@@ -7,6 +7,23 @@ import psycopg
 import pytest
 
 pytestmark = pytest.mark.u2_database
+CREATED: list = []
+
+
+@pytest.fixture(autouse=True)
+def reconciled(connect):
+    """Each case's admissions end rejected and reconciled. A rejected, unreconciled one
+    is the owner sweep's next candidate: the integration layer's ControlWorker then
+    rejects it through Usage, where these fixture owners hold no entitlement ("usage
+    participant not initialized"), and the host never admits (2026-12-09, PR #57)."""
+    CREATED.clear()
+    yield
+    if CREATED:
+        with connect("assistance") as conn:
+            conn.execute("UPDATE assistance.admission SET disposition='rejected' "
+                "WHERE operation_id=ANY(%s) AND disposition='open'", (CREATED,))
+            conn.execute("UPDATE assistance.admission SET rejection_reconciled=true "
+                "WHERE operation_id=ANY(%s) AND disposition='rejected'", (CREATED,))
 
 
 def admission(connect, owner):
@@ -14,6 +31,7 @@ def admission(connect, owner):
     with connect("assistance") as conn:
         conn.execute("INSERT INTO assistance.admission(operation_id,account_id,intent_hash,intent,disposition) "
             "VALUES(%s,%s,%s,'{}','open')", (operation, owner, 'a'*64))
+    CREATED.append(operation)
     return operation
 
 
