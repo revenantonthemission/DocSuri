@@ -207,6 +207,9 @@ class V2Supervisor:
         self.stopping = threading.Event()
         self.loop = threading.Thread(target=self._run, daemon=True)
         self.errors: list[str] = []
+        # The cutover tool's profile admission, read at each start of the host (U8 plan
+        # Step 170(b)); unset, the host keeps the synthetic profile's, which states none.
+        self.admission = None
 
     def __enter__(self):
         for label in V2_LABELS:
@@ -234,6 +237,15 @@ class V2Supervisor:
             return True
         wait_port(V2_PORT, open_=False)
         self.composition = compose(self.profile)
+        if self.admission is not None:
+            # As production's composition reads its profile's admission at each start
+            # (`Admission.from_profile`), the journey's host reads the cutover tool's: the
+            # synthetic profile it is composed from states none. Opening restarts v2, so the
+            # opened profile is read then.
+            from backend.modules.accounts.u8_control_policy import Admission
+
+            entry = self.composition.parts["account-controls"]["entry"]
+            entry.admission = Admission(self.admission())
         app = host_app(self.composition)
         app.state.control_capacity.refresh()
         self.server = uvicorn.Server(server_config(app, V2_PORT, log_level="error"))

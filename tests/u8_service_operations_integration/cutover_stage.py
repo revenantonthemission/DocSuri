@@ -158,6 +158,10 @@ class Stage:
                 decided["done"] = True
 
         journey.decide_misfits = once
+        # v2's host here takes its admission from the cutover tool's profile, as
+        # production's does, so the window holds members and shows the notice (Step 170(b)).
+        journey.supervisor.admission = lambda: journey.journey.read_state(
+            "profile.json")["admission"]
         # Before any cutover the public address is v1's, as production's is today: the
         # journey's own routing starts at v1's web (the cutover's steps move it from here).
         self._route_v1(journey)

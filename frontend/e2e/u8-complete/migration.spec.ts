@@ -7,14 +7,23 @@
 //   reconciles; this first test opens no page;
 // - the final run's report reconciles; with the cutover tool's profile at maintainer-only,
 //   the administrator signs in, through the consent step, to the second factor's setup.
-//   The stage's host is composed from the realm's synthetic profile, which states no
-//   admission, so no test here shows that a member is held or that a notice is shown in
-//   that window (a stated limit); the second test's title keeps "let in first" because
-//   `required_items.py` pins it;
+//   The stage's host takes its admission from that profile at each start, as production's
+//   composition does (`cutover_stage.py`, U8 plan Step 170(b)); the second test's title
+//   keeps "let in first" because `required_items.py` pins it;
+// - in that window, with nothing staged, every address a visitor opens shows the one
+//   notice, the two legal pages show none, and a member's right password gets the same
+//   refusal as a wrong one;
 // - once the tool's profile says open, a migrated member meets the consent step and an
 //   account with a legacy password meets reset-required.
 import { test, expect, type Page } from '@playwright/test';
 import { captureFailures, checkScreen, harness, scrub, signInForm, v1Dataset } from './helpers';
+import {
+  ARRIVAL_PROVIDERS,
+  CANCELLED_ANSWERS,
+  entryAddresses,
+  expectNoticeAt,
+} from './notice-checks';
+import { expectOneNotice } from './staging';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -100,6 +109,32 @@ async function firstSignIn(page: Page, email: string, password: string) {
   await page.getByTestId('entry-submit').click();
 }
 
+type LoginAnswer = { status: number; code: unknown; signedIn: boolean };
+
+/** One password sign-in from the entry, read from the browser's own request: its status,
+ * its error code and whether the page then holds a session. */
+async function loginAnswer(page: Page, email: string, password: string): Promise<LoginAnswer> {
+  await signInForm(page);
+  await page.getByTestId('entry-email').fill(email);
+  await page.getByTestId('entry-password').fill(password);
+  const answered = page.waitForResponse(
+    (response) =>
+      response.url().includes('/c02/access-login') && response.request().method() === 'POST',
+  );
+  await page.getByTestId('entry-submit').click();
+  const response = await answered;
+  const body = (await response.json().catch(() => null)) as {
+    error?: { code?: unknown };
+    code?: unknown;
+  } | null;
+  await expect(page.getByTestId('entry-submit')).toBeVisible();
+  return {
+    status: response.status(),
+    code: body?.error?.code ?? body?.code ?? null,
+    signedIn: (await page.getByTestId('logout').count()) > 0,
+  };
+}
+
 async function giveConsents(page: Page) {
   await expect(page.getByTestId('consent-step')).toBeVisible();
   await page.getByTestId('consent-local-research').check();
@@ -142,9 +177,7 @@ test('[J10] the final run reconciles and the administrator is let in first', asy
   expect(accepted.servedBy).toBe('v2-host');
   expect(accepted.profile.admission).toBe('maintainer-only');
   // The window in the cutover tool's profile: a member's sign-in is sent, and then the
-  // administrator comes in. Nothing is claimed of the member's answer: the stage's host is
-  // composed from the realm's synthetic profile, which states no admission, so it holds
-  // no one (a stated limit; `integration/test_admission.py` shows the admission itself).
+  // administrator comes in. The member's refusal is the next test's subject.
   await firstSignIn(page, value.accounts['member-a']!.email!, value.password);
   await firstSignIn(page, value.accounts.administrator!.email!, value.password);
   await giveConsents(page);
@@ -162,6 +195,37 @@ test('[J10] the final run reconciles and the administrator is let in first', asy
   await expect(page.getByTestId('nav-operations')).toHaveCount(0);
   await expect(page.getByTestId('admin-mfa-prompt')).toContainText('등록해야');
   await checkScreen(page, 'admin-mfa-prompt', 'workspace', { koreanNames: true });
+});
+
+test('[J10] in the maintainer-only window every page a visitor opens shows the notice, and the legal pages do not', async ({
+  page,
+}) => {
+  // NFR1.3 and BR6.4 on the realm's own window (U8 plan Step 170(b)): nothing is staged;
+  // the capability answer, the refusal and the notice are the stage's v2 host's own.
+  test.setTimeout(240_000);
+  const value = v1Dataset();
+  const now = stage<{ servedBy: string }>('served-by');
+  expect(now.servedBy).toBe('v2-host');
+  for (const address of entryAddresses()) await expectNoticeAt(page, address, 'complete-entry');
+  for (const provider of ARRIVAL_PROVIDERS) {
+    for (const answer of CANCELLED_ANSWERS)
+      await expectNoticeAt(page, `/sign-in/callback/${provider}?${answer}`, 'callback-cancelled');
+  }
+  for (const path of ['/privacy', '/terms']) {
+    await page.goto('about:blank');
+    await page.goto(path);
+    await expect(page.locator('main h1'), path).toBeVisible();
+    await expect(page.getByTestId('maintenance-banner'), path).toHaveCount(0);
+  }
+  // A migrated member is held: the right password gets the wrong one's refusal, and no
+  // session; the entry still shows its one notice.
+  const member = value.accounts['member-b']!.email!;
+  const right = await loginAnswer(page, member, value.password);
+  const wrong = await loginAnswer(page, member, `${value.password}-not-it`);
+  expect(right.status).toBeGreaterThanOrEqual(400);
+  expect(right).toEqual(wrong);
+  expect(right.signedIn).toBe(false);
+  await expectOneNotice(page, page.getByTestId('complete-entry'));
 });
 
 test('[J10] once open, a migrated member meets consent and a legacy password meets reset', async ({
