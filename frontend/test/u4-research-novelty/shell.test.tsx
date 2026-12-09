@@ -80,14 +80,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
   window.history.replaceState(null, '', '/');
   window.localStorage.clear();
+  vi.restoreAllMocks();
 });
 describe('shared shell research contribution', () => {
   // Each waits for the job read, which on a loaded runner (the U2 lane runs this file
   // too) has passed 5 s; the wait and the test bound leave room above that.
   it('follows a same-document recovery URL through the current owner workspace without creating work', async () => {
     const calls = server();
+    const listening = vi.spyOn(window, 'addEventListener');
     render(<App />);
     await screen.findByTestId('logout');
+    // The shell and both workspaces follow the URL from their own effects. The sign-out
+    // control can appear before a workspace's effect has run, and a hashchange fired in
+    // that gap is never seen (2026-12-09, PR #57: 12 s with no read), so fire only once
+    // all three listen.
+    await waitFor(() =>
+      expect(
+        listening.mock.calls.filter(([type]) => type === 'hashchange').length,
+      ).toBeGreaterThanOrEqual(3),
+    );
     keepJobLink({ jobId: 'job-a', contextId: 'context-a', kind: 'novelty-analysis' });
     fireEvent(window, new HashChangeEvent('hashchange'));
     await screen.findByText(/접수됨/, {}, { timeout: 12_000 });
