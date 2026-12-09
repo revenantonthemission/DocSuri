@@ -29,6 +29,14 @@ them; one JSON line answers `{"ok": true, "result": …}` or `{"ok": false, "rea
 - `exports` `{accountId}`: a synthetic account's export approvals and effects with their
   states and their invalidation or outcome reasons, read only;
 - `job` `{jobId}`: one research job's state and its artifact count, read only;
+- `orcid-link` `{accountId, action}`: `add` gives a fixture account an ORCID identity link
+  of its own (a subject no provider stand-in answers with), as `seed_google_link` gives
+  memberB its Google one, and answers its `linkId`; `remove` deletes the links `add` made.
+  The isolation journey's owner then holds an ORCID link to read (U8 plan Step 43);
+- `spend-assistance` `{accountId, versionId}`: one paper-assistance request of a fixture
+  account's on that paper, the last option its catalog offers, accepted and run as the
+  fixtures run memberA's (`u8_fixture_assistance`), so the account's usage counters hold
+  spending in the current period; answers the job's id and whether its result is ready;
 - `stage` `{word, …}`: a word of the cutover stage the migration and cutover journeys run
   against (`tests/u8_service_operations_integration/cutover_stage.py`), over its private
   socket in the run root.
@@ -491,10 +499,127 @@ def stage(document: dict) -> dict:
     return answer.get("result", {})
 
 
+ORCID_SOURCE = "isolation-journey"
+
+
+def orcid_link(document: dict) -> dict:
+    """A fixture account's own ORCID identity link, added or removed (see `orcid-link`)."""
+    from psycopg.types.json import Jsonb
+
+    from backend.local_profile import LocalProfile
+    from backend.transactions import OwnerTransactions
+
+    profile()  # the composed realm, never the production profile
+    action = document.get("action")
+    if action not in ("add", "remove"):
+        raise HarnessRefused("orcid-link takes the action add or remove")
+    try:
+        account = uuid.UUID(str(document.get("accountId")))
+    except ValueError:
+        raise HarnessRefused("orcid-link takes an account id") from None
+    if str(account) not in fixture_account_ids():
+        raise HarnessRefused("orcid-link changes only the run's fixture accounts")
+    transactions = OwnerTransactions(LocalProfile.load(RUN / "environment.json"),
+                                     process="maintenance")
+
+    def write(conn):
+        if action == "remove":
+            removed = conn.execute(
+                "DELETE FROM accounts.identity_link WHERE account_id=%s AND provider='orcid' "
+                "AND provenance->>'source'=%s RETURNING id", (account, ORCID_SOURCE)).fetchall()
+            return {"removed": len(removed)}
+        held = conn.execute(
+            "SELECT id,provenance FROM accounts.identity_link WHERE account_id=%s AND "
+            "provider='orcid'", (account,)).fetchone()
+        if held is not None:
+            if held["provenance"].get("source") != ORCID_SOURCE:
+                raise HarnessRefused("the account holds an ORCID link of its own")
+            return {"linkId": str(held["id"])}
+        identifier = uuid.uuid4()
+        conn.execute(
+            "INSERT INTO accounts.identity_link(id,account_id,provider,subject,provenance) "
+            "VALUES(%s,%s,'orcid',%s,%s)",
+            (identifier, account, f"u8-orcid-{identifier.hex[:24]}",
+             Jsonb({"source": ORCID_SOURCE, "profile": {}})))
+        return {"linkId": str(identifier)}
+
+    try:
+        return transactions.run("accounts", write)
+    finally:
+        transactions.close()
+
+
+def spend_assistance(document: dict) -> dict:
+    """One paper-assistance request of a fixture account's (see `spend-assistance`)."""
+    from backend.artifacts import PrivateArtifacts
+    from backend.local_profile import LocalProfile
+    from backend.modules.corpus.limits import for_profile
+    from backend.modules.corpus.repository import CorpusRepository
+    from backend.modules.plans.guarded_repository import UsageQuotaExceeded
+    from backend.modules.plans.u8_usage import use_complete_usage
+    from backend.modules.summarization.guarded_repository import GuardedAssistanceRepository
+    from backend.modules.summarization.requests import AssistanceRequests
+    from backend.modules.summarization.u3_catalog import catalog_for
+    from backend.modules.summarization.u3_provider import SyntheticAssistanceExecutor
+    from backend.transactions import OwnerTransactions
+    from backend.u8_job_lines import CompleteAssistanceDispatch
+    from u8_fixture_assistance import DISPATCH_PASSES
+    from u8_fixtures import fixture_session
+
+    profile()  # the composed realm, never the production profile
+    try:
+        account = uuid.UUID(str(document.get("accountId")))
+    except ValueError:
+        raise HarnessRefused("spend-assistance takes an account id") from None
+    if str(account) not in fixture_account_ids():
+        raise HarnessRefused("spend-assistance spends only for the run's fixture accounts")
+    version = document.get("versionId")
+    if not isinstance(version, str) or not version:
+        raise HarnessRefused("spend-assistance takes the paper's version id")
+    local = LocalProfile.load(RUN / "environment.json")
+    transactions = OwnerTransactions(local, process="maintenance")
+    try:
+        files = PrivateArtifacts.for_profile(
+            local, "corpus-files", maximum_bytes=for_profile(local).max_source_bytes)
+        authority = fixture_session(transactions, account, local.run_id)
+        repository = GuardedAssistanceRepository(transactions, files)
+        corpus = CorpusRepository(transactions, files=None)
+        dispatch = use_complete_usage(
+            CompleteAssistanceDispatch(transactions, files, SyntheticAssistanceExecutor()),
+            transactions)
+        source = corpus.read(version)
+        catalog = catalog_for(source, provider_ready=True)
+        if catalog is None:
+            raise HarnessRefused("the paper offers no assistance option")
+        offered = catalog.options()
+        option = offered["options"][-1]
+        requests = AssistanceRequests(
+            dispatch.admission, corpus, lambda value: catalog_for(value, provider_ready=True))
+        try:
+            accepted = requests.submit(authority, uuid.uuid4(), {
+                "paper": catalog.paper, "contentRevision": catalog.content_revision,
+                "contentHash": source["source_hash"], "operation": option["operation"],
+                "optionId": option["optionId"], "optionsRevision": catalog.revision,
+                "glossaryRevision": str(repository.current_glossary(authority)["revision"]),
+                "processingPolicy": offered["policy"]})
+        except UsageQuotaExceeded:
+            # The period's quota is already spent: its counters hold that spending.
+            return {"jobId": None, "ready": False, "quotaSpent": True}
+        reference = None
+        for _ in range(DISPATCH_PASSES):
+            reference = repository.result_reference(authority, accepted["id"])
+            if reference is not None:
+                break
+            dispatch.run_once(limit=1)
+        return {"jobId": str(accepted["id"]), "ready": reference is not None}
+    finally:
+        transactions.close()
+
+
 WORDS = {"advance-clock": advance_clock, "clock": read_clock, "service": service,
          "recovery": recovery, "proof": proof, "tombstones": tombstones,
          "lifecycle": lifecycle, "job": job, "stage": stage, "digests": digests,
-         "exports": exports}
+         "exports": exports, "orcid-link": orcid_link, "spend-assistance": spend_assistance}
 
 
 def main(argv: list[str] | None = None) -> int:

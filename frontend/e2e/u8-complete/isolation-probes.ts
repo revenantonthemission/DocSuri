@@ -4,7 +4,15 @@
 // the requests for memberA's own records on that row and, for a read by identifier, the
 // same request with made-up identifiers of the same shape.
 import { expect, type Page } from '@playwright/test';
-import { apiCall, fixtures, madeUpHash, madeUpId, type Ask, type IsolationRow } from './helpers';
+import {
+  apiCall,
+  fixtures,
+  harness,
+  madeUpHash,
+  madeUpId,
+  type Ask,
+  type IsolationRow,
+} from './helpers';
 
 export const LIMIT = { page: { limit: 50 } };
 const stamp = Date.now();
@@ -26,6 +34,9 @@ export const owner = {
   resetId: '',
   connectionId: '',
   effectId: '',
+  orcidLinkId: '',
+  // memberA's paper-assistance counters for the period, once it has spent in it.
+  spent: 0,
 };
 export const other = {
   topicName: `격리B-${stamp}`,
@@ -44,6 +55,8 @@ export type Probe = {
   markers?: () => string[];
   /** A list memberA holds nothing on; memberB's record on it is asked in reverse. */
   mayBeEmpty?: boolean;
+  /** An answer with no marker to look for: what memberA's must hold and memberB's not. */
+  holds?: { what: string; owner: (body: unknown) => boolean; other: (body: unknown) => boolean };
 };
 
 export const post = (name: string, body: object): Ask => ({ path: `/api/v2/${name}`, body });
@@ -70,7 +83,10 @@ function materialBody() {
 
 const LIST_PROBES: Record<string, Probe> = {
   consents: { real: () => [post('c02/access-list-consents', LIMIT)], markers: own },
-  identityLinks: { real: () => [post('c02/access-list-identity-links', LIMIT)], mayBeEmpty: true },
+  identityLinks: {
+    real: () => [post('c02/access-list-identity-links', LIMIT)],
+    markers: () => [owner.orcidLinkId],
+  },
   history: {
     real: () => [post('c03/library-list-history', LIMIT)],
     markers: () => [owner.historyId],
@@ -87,12 +103,20 @@ const LIST_PROBES: Record<string, Probe> = {
     real: () => [post('c03/settings-list-recent-papers', LIMIT)],
     markers: () => [owner.savedPaperId],
   },
-  suggestions: { real: () => [post('c03/settings-list-suggestions', LIMIT)] },
   resets: {
     real: () => [get('c03/settings-resets?view=history&limit=25')],
     markers: () => [owner.resetId],
   },
-  usage: { real: () => [post('c03/usage-inspect', LIMIT)] },
+  // memberA spent in this period (the spec's `spendAssistance`); memberB's counters never
+  // hold that spending.
+  usage: {
+    real: () => [post('c03/usage-inspect', LIMIT)],
+    holds: {
+      what: "the period's paper-assistance spending",
+      owner: (body) => spent(body) >= owner.spent && owner.spent > 0,
+      other: (body) => spent(body) < owner.spent,
+    },
+  },
   // The fixtures' two reservations are memberA's: each record names its account.
   usageRecords: { real: () => [post('c03/usage-list-records', LIMIT)], markers: own },
   assistanceHistory: {
@@ -228,14 +252,20 @@ const RECORD_PROBES: Record<string, Probe> = {
   },
 };
 
-// The six rows the table marks `notClaimed`: memberA holds no such record in this realm
-// (or the read is switched off), so its own request already carries made-up identifiers
-// under its own research context, and the run shows only that the answers are alike.
-const NOT_CLAIMED_PROBES: Record<string, Probe> = {
+// memberA's own ORCID link, which the journey gives it (`browser_harness orcid-link`).
+const ORCID_PROBES: Record<string, Probe> = {
   orcidProfile: {
-    real: () => [post('c02/access-read-orcid-profile', { identityLinkId: madeUpId() })],
+    real: () => [post('c02/access-read-orcid-profile', { identityLinkId: owner.orcidLinkId })],
     madeUp: () => post('c02/access-read-orcid-profile', { identityLinkId: madeUpId() }),
+    markers: () => [owner.orcidLinkId],
   },
+};
+
+// The two rows the table marks `notClaimed`: memberA holds no such record in this realm,
+// so its own request already carries made-up identifiers, and the run shows only that
+// the answers are alike. The three switched-off rows after them refuse their owner too
+// (the spec's owner pass asserts that), so no one reads them.
+const NOT_CLAIMED_PROBES: Record<string, Probe> = {
   mfaMaterial: {
     real: () => [post('c02/access-retrieve-mfa-enrollment-material', materialBody())],
     madeUp: () => post('c02/access-retrieve-mfa-enrollment-material', materialBody()),
@@ -272,9 +302,29 @@ export const PROBES: Record<string, Probe> = {
   ...OWN_READ_PROBES,
   ...JOB_PROBES,
   ...RECORD_PROBES,
+  ...ORCID_PROBES,
   ...NOT_CLAIMED_PROBES,
   ...ASSET_PROBES,
 };
+
+/** One paper-assistance request of memberA's in this period, accepted and run as the
+ * fixtures run its ready job (`browser_harness spend-assistance`): the browser's own
+ * catalog may offer none in this realm. Its usage counters then hold spending memberB's
+ * must not; a quota already spent in the period holds it too. */
+export async function spendAssistance(page: Page) {
+  const { memberA } = fixtures().accounts;
+  harness('spend-assistance', {
+    accountId: memberA.accountId,
+    versionId: fixtures().assistanceJob.paper.versionId,
+  });
+  owner.spent = spent((await apiCall(page, '/api/v2/c03/usage-inspect', LIMIT)).body);
+}
+
+/** A usage answer's paper-assistance units used and reserved in the period. */
+export function spent(body: unknown): number {
+  const items = (body as { items?: { used?: number; reserved?: number }[] } | null)?.items;
+  return (items ?? []).reduce((sum, item) => sum + (item.used ?? 0) + (item.reserved ?? 0), 0);
+}
 
 /** The longest list anywhere in an answer: an owner list's own rows. */
 export function longestList(value: unknown): number {
@@ -320,15 +370,6 @@ export async function heldTurn(page: Page, sessions: readonly string[]) {
     if (turnId) return { sessionId, turnId };
   }
   return null;
-}
-
-/** The suggestions read with an identity link: memberB's own, and a made-up one. It
- * answers the link's own owner as it answers anyone (503 `POLICY_UNRESOLVED`), so it is
- * asked and reported, never claimed. */
-export function suggestionsByLink(): { real: Ask; madeUp: Ask } {
-  const suggestions = (identityLinkId: string) =>
-    post('c03/settings-list-suggestions', { page: { limit: 5 }, identityLinkId });
-  return { real: suggestions(other.linkId), madeUp: suggestions(madeUpId()) };
 }
 
 /** The reads by identifier of the records memberB holds, each beside the same read with

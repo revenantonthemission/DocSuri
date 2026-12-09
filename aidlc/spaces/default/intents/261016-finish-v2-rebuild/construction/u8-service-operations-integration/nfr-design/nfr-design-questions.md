@@ -121,7 +121,7 @@ A. Search inside PostgreSQL with the pgvector extension:
    - pgvector is built from its pinned source release and checked against its published checksum, into the same root-owned PostgreSQL folder, the same way PostgreSQL itself is built (Q22). It is the only extension.
    - Chunk vectors move to a single-precision `vector(1024)` column with an HNSW index for cosine distance. The text match uses the stored `lexical` column and its existing index.
    - Each query asks PostgreSQL for the 200 closest chunks by meaning and the 200 best by text, so Python ranks a few hundred rows, as it does now.
-   - Single precision halves the vectors' space, and the index takes about as much again, so the total stays about 0.5 GB at 60,000 chunks, inside the 8 GiB budget.
+   - Single precision halves the vectors' space: about 0.25 GB at 60,000 chunks (4,100 B a vector). The HNSW index takes about twice that, about 0.49 GB (one 8 KiB page a chunk), so vectors and index total about 0.74 GB at 60,000 chunks, inside the 8 GiB budget. The bound is 105% of 12,292 B a chunk plus 8,192 B: 774,404,601 B at 60,000 chunks. (Corrected 2026-12-09 from "about 0.5 GB" to the figure measured in Build and Test run 6, 737,528,192 B, and approved as L4-2 (a), correction 193.)
 B. No extension: the host keeps every chunk vector in memory with numpy, a new dependency, and rebuilds that copy when the corpus changes. The text match uses the stored index. That is about 250 MB of the host's memory at 60,000 chunks, inside its 4 GiB (NFR8.7), and a few seconds' load at each start.
 C. One vector per paper, from its title and abstract, as v1 does. 599 vectors stay fast to scan without an index, but search then matches a paper only by its title and abstract, never by a passage inside it.
 
@@ -166,7 +166,7 @@ X. Other (please specify)
   - pgvector is built from its pinned source release, checked against its published checksum, into the root-owned PostgreSQL folder. It is the only extension.
   - Chunk vectors move to a single-precision `vector(1024)` column with an HNSW index for cosine distance, and the text match uses the stored, indexed `lexical` column.
   - Each query takes the 200 closest chunks by meaning and the 200 best by text from PostgreSQL, and Python ranks those few hundred rows.
-  - The total stays about 0.5 GB at 60,000 chunks, inside the 8 GiB budget.
+  - Vectors and their index total about 0.74 GB at 60,000 chunks, at most 774,404,601 B (105% of 12,292 B a chunk plus 8,192 B), inside the 8 GiB budget. (Corrected 2026-12-09 from "about 0.5 GB"; L4-2 (a), correction 193.)
 - **Q6 — real papers' size limits:** up to 2,000 chunks a paper; a block over 8 KB split at sentence boundaries into chunks of at most 8 KB; up to 250,000 HTML elements, nested up to 256 deep; a parsed text up to 16 MiB.
   - A paper beyond these is still a misfit, with its reason in the report.
   - The first dry run records the largest real values, and the limits can be revised then. The synthetic test environment keeps its own limits.

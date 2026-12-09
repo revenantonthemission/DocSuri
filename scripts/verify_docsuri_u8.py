@@ -133,7 +133,7 @@ LABEL = "dev.docsuri.u8.run"
 POLICY = "u8-synthetic-v1"
 # One bound for every supervised phase. An overrun fails the phase; it is never
 # escaped by splitting a pass, excluding tests or lowering a floor.
-PHASE_SECONDS = 300
+PHASE_SECONDS = 450  # 300 until 2026-12-09 (your decision: runners ran ~1.6x slower)
 # A realm's retention from setup: exactly 24 hours (U8 plan Step 95(d)).
 REALM_SECONDS = 86400
 MAX_LOG = 16 * 1024**2
@@ -178,10 +178,13 @@ INTEGRATION_HALVES = {
         "test_paper_assets.py",
         # Step 86(a): no secret in any log, observation, incident or ledger record.
         "test_log_exposure.py",
-    ),
-    "integration-2": (
+        # 2026-12-09: `integration-2` reached the 300 s bound on a slower runner (293 s,
+        # stopped) while this part took 195.5 s; its first three files move here, so the
+        # files still run in the same order.
         "test_complete_library.py",
         "test_lifecycle_manifest.py", "test_navigation_api.py",
+    ),
+    "integration-2": (
         "test_operations_api.py", "test_personal_settings.py",
         "test_production_restore.py",
         "test_reactivation.py", "test_rehearsal_bound.py", "test_restore_verification.py",
@@ -225,8 +228,8 @@ OPERATIONS_HALVES = {
         "test_production_migration_words.py",
         "test_recovery_words.py", "test_release_guard.py", "test_role_page_reads.py",
         "test_root_jobs.py", "test_snapshot_archives.py",
-        "test_templates.py", "test_u2_ci_coverage.py", "test_u2_restore_image.py",
-        "test_u3_scope.py", "test_u4_scope.py", "test_u8_phase_helpers.py",
+        "test_u2_ci_coverage.py", "test_u2_restore_image.py",
+        "test_u3_scope.py", "test_u4_scope.py",
     ),
     "operations-2": (
         "test_allowlist_sites.py", "test_assemblies_alone.py", "test_availability.py",
@@ -243,6 +246,9 @@ OPERATIONS_HALVES = {
         "test_backup_agent_commands.py", "test_backup_agent_disposal.py",
         "test_backup_agent_writing.py", "test_production_wiring.py",
         "test_standing_lanes.py", "test_scram_sites.py",  # Step 164(i), NFR3.3
+        # 2026-12-09: `operations-1` reached the 300 s bound twice on slower runners (293 s,
+        # stopped), with 267.6 s on a fast one; the phase helpers and templates move here.
+        "test_u8_phase_helpers.py", "test_templates.py",
         # Step 52(h): U6's lane, service and binding import no U8 module.
         "test_u6_scope.py",
         # Step 97(a), (g): Ruff on U8's targets with E,F,I,UP,B at 100 (Step 95(l)).
@@ -2433,6 +2439,8 @@ def lane_paths(lane: str) -> tuple[str, ...]:
 
 
 TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
+# A browser spec's line in a Playwright stack, innermost first.
+SPEC_LINE = re.compile(r"(e2e/[\w/.-]+\.ts):(\d+)")
 # A request record's fixed classifications as an assertion prints them: its state and
 # its `failed:`/`unknown:`/`refused:` evidence keys. Nothing else of the message.
 CLASSIFICATION = re.compile(
@@ -2450,7 +2458,9 @@ def failed_case(case) -> str:
         detail = case.find("error")
     text = "" if detail is None else (detail.text or "")
     lines = TEST_LINE.findall(text)
-    where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
+    specs = SPEC_LINE.findall(text)
+    where = (f"@{specs[0][0]}:{specs[0][1]}" if specs
+             else f"@{lines[-1][0]}:{lines[-1][1]}" if lines else "")
     found = [a or b or c for a, b, c in CLASSIFICATION.findall(text)]
     marks = f" [{' '.join(dict.fromkeys(found[:8]))}]" if found else ""
     return f"{case.get('classname', '')}::{case.get('name', '')}{where}{marks}"

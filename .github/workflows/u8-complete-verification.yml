@@ -87,7 +87,7 @@ jobs:
   backend:
     name: U8 complete / backend
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70  # 45 until the 450 s bound (2026-12-09)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -169,7 +169,7 @@ jobs:
         run: >-
           backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase migrate
           --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
-      # Every lane as its own part under the 300-second bound, then the combined report
+      # Every lane as its own part under the 450-second bound (300 until 2026-12-09), then the combined report
       # at the 80% floor (the person's decision of 2026-10-23, "Split into parts"). The
       # component, integration and operations lanes run in parts (`coverage-component-1`
       # and `-2`; `coverage-integration-1` to `-4`; `coverage-operations-1` to `-3`; the

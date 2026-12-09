@@ -847,7 +847,7 @@ def test_restart_readiness_fails_at_three_minutes(runner, phases, tmp_path, monk
     stand_in = StandIn(tmp_path, runner)
     clock.now = 0.0
     monkeypatch.setattr(phases, "start_realm", lambda runner_, path, log, *, staged: (
-        setattr(clock, "now", 91.0) or Realm()))  # 209 s of 300 s remain
+        setattr(clock, "now", 241.0) or Realm()))  # 209 s of 450 s remain
     with pytest.raises(runner.Refused):
         phases.run_restart(stand_in, tmp_path / "environment.json", "host")
     evidence = stand_in.evidence["restart-host"]

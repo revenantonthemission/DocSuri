@@ -63,7 +63,7 @@ Run every command from the repository root unless a working directory is named. 
 
 - `scripts/verify_docsuri_u8.py`. Every phase takes `--phase`, `--profile synthetic-local` and `--environment-file /tmp/docsuri-u8-run/environment.json`.
 - Every phase runs under the runner lock `/tmp/.docsuri-u8-runner.lock`.
-- Each phase is bounded at 300 s (`PHASE_SECONDS`). `verification-run` runs the journey phases in order, each under its own bound.
+- Each phase is bounded at 450 s (`PHASE_SECONDS`) (raised from 300 s on 2026-12-09 by your decision "U8 제한만 450초로 올리기": GitHub runners ran about 1.6 times slower that day, and `test_production_cutover_wiring.py` alone would pass 300 s). Where this document says a phase or part keeps its 300 s, read 450 s. `verification-run` runs the journey phases in order, each under its own bound.
 - A phase fails on zero tests, any skip, any error or failure, a missing or invalid JUnit report, or a source change during the run.
 - Every test path a phase names must resolve to at least one file that `git ls-files --cached --others --exclude-standard` lists.
 
@@ -662,7 +662,7 @@ backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase restart-database -
   - a frozen superset of `.coveragerc.u8`'s includes, and its exact omit list;
   - the first-load budgets: 300,000 B of scripts and 50,000 B of styles;
   - the six performance targets, 20 users and the 5 s pace;
-  - `PHASE_SECONDS` 300 and `MAX_RSS` 1 GiB;
+  - `PHASE_SECONDS` 450 (300 until 2026-12-09) and `MAX_RSS` 1 GiB;
   - the 20-account bound;
   - the restart phases' 180 s and their 30 s margin.
 
@@ -1442,4 +1442,4 @@ No bound, floor or target changes:
   - a notice check whose staged capability answer lacks `account.entry`; a notice shown only in jsdom; the staged checks taken as the realm's own window, or the realm's window taken as production's;
   - a vector-storage figure taken from an ad hoc reading, or a passing check taken to mean the approved words "about 0.5 GB" are met: they are not, and only your correction is;
   - a phase with a skip other than `compatibility`'s, an error, zero tests or a missing report; a run on a realm whose containers were not confirmed in Colima; a realm migrated in place across U5's chain entry;
-  - a lowered floor, a longer bound, a changed byte in any of the 45 shared paths, or a refreshed inventory.
+  - a lowered floor, a longer bound than 450 s (your decision of 2026-12-09), a changed byte in any of the 45 shared paths, or a refreshed inventory.
