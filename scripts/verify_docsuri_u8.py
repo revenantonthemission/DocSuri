@@ -2433,6 +2433,8 @@ def lane_paths(lane: str) -> tuple[str, ...]:
 
 
 TEST_LINE = re.compile(r"(tests/[\w/.-]+\.py):(\d+)")
+# A browser spec's line in a Playwright stack, innermost first.
+SPEC_LINE = re.compile(r"(e2e/[\w/.-]+\.ts):(\d+)")
 # A request record's fixed classifications as an assertion prints them: its state and
 # its `failed:`/`unknown:`/`refused:` evidence keys. Nothing else of the message.
 CLASSIFICATION = re.compile(
@@ -2450,7 +2452,9 @@ def failed_case(case) -> str:
         detail = case.find("error")
     text = "" if detail is None else (detail.text or "")
     lines = TEST_LINE.findall(text)
-    where = f"@{lines[-1][0]}:{lines[-1][1]}" if lines else ""
+    specs = SPEC_LINE.findall(text)
+    where = (f"@{specs[0][0]}:{specs[0][1]}" if specs
+             else f"@{lines[-1][0]}:{lines[-1][1]}" if lines else "")
     found = [a or b or c for a, b, c in CLASSIFICATION.findall(text)]
     marks = f" [{' '.join(dict.fromkeys(found[:8]))}]" if found else ""
     return f"{case.get('classname', '')}::{case.get('name', '')}{where}{marks}"

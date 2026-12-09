@@ -4,7 +4,15 @@
 // the requests for memberA's own records on that row and, for a read by identifier, the
 // same request with made-up identifiers of the same shape.
 import { expect, type Page } from '@playwright/test';
-import { apiCall, fixtures, madeUpHash, madeUpId, type Ask, type IsolationRow } from './helpers';
+import {
+  apiCall,
+  fixtures,
+  harness,
+  madeUpHash,
+  madeUpId,
+  type Ask,
+  type IsolationRow,
+} from './helpers';
 
 export const LIMIT = { page: { limit: 50 } };
 const stamp = Date.now();
@@ -299,33 +307,16 @@ export const PROBES: Record<string, Probe> = {
   ...ASSET_PROBES,
 };
 
-/** One paper-assistance request of memberA's in this period, so its usage counters hold
- * spending memberB's must not; the offer the fixture's job did not take, where there is
- * one. A refusal for the period's quota means memberA has already spent it. */
+/** One paper-assistance request of memberA's in this period, accepted and run as the
+ * fixtures run its ready job (`browser_harness spend-assistance`): the browser's own
+ * catalog may offer none in this realm. Its usage counters then hold spending memberB's
+ * must not; a quota already spent in the period holds it too. */
 export async function spendAssistance(page: Page) {
-  const paper = fixtures().assistanceJob.paper;
-  const offered = (await apiCall(page, '/api/v2/c06/read-assistance-options', { paper })).body as {
-    revision: string;
-    options: { optionId: string; operation: string }[];
-  };
-  const glossary = (await apiCall(page, '/api/v2/c06/read-glossary', {})).body as {
-    revision: string;
-  };
-  const read = (await apiCall(page, '/api/v2/c04/read-content', { paper, purpose: 'assistance' }))
-    .body as { content?: { contentRevision: string; contentHash: string } };
-  const option = offered.options.at(-1);
-  expect(option && read.content, 'the paper offers assistance').toBeTruthy();
-  const accepted = await apiCall(page, '/api/v2/c06/accept-assistance', {
-    paper,
-    contentRevision: read.content!.contentRevision,
-    contentHash: read.content!.contentHash,
-    operation: option!.operation,
-    optionId: option!.optionId,
-    optionsRevision: offered.revision,
-    glossaryRevision: glossary.revision,
-    processingPolicy: { policyId: 'local-research', revision: '1' },
+  const { memberA } = fixtures().accounts;
+  harness('spend-assistance', {
+    accountId: memberA.accountId,
+    versionId: fixtures().assistanceJob.paper.versionId,
   });
-  expect.soft([200, 429], `the request is accepted (${accepted.code})`).toContain(accepted.status);
   owner.spent = spent((await apiCall(page, '/api/v2/c03/usage-inspect', LIMIT)).body);
 }
 
