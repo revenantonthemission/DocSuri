@@ -11,15 +11,20 @@ CREATED: list = []
 
 
 @pytest.fixture(autouse=True)
-def reconciled(connect):
+def reconciled(realm):
     """Each case's admissions end rejected and reconciled. A rejected, unreconciled one
     is the owner sweep's next candidate: the integration layer's ControlWorker then
     rejects it through Usage, where these fixture owners hold no entitlement ("usage
-    participant not initialized"), and the host never admits (2026-12-09, PR #57)."""
+    participant not initialized"), and the host never admits (2026-12-09, PR #57).
+    It needs no `connect`, so it is torn down after the case's own connections close:
+    the owner role's connection limit leaves no room for another while they are open."""
     CREATED.clear()
     yield
     if CREATED:
-        with connect("assistance") as conn:
+        profile, credentials = realm
+        with psycopg.connect(host="127.0.0.1", port=profile.database_port,
+                dbname=profile.database_name, user="docsuri_assistance",
+                password=credentials["roles"]["assistance"], connect_timeout=3) as conn:
             conn.execute("UPDATE assistance.admission SET disposition='rejected' "
                 "WHERE operation_id=ANY(%s) AND disposition='open'", (CREATED,))
             conn.execute("UPDATE assistance.admission SET rejection_reconciled=true "
