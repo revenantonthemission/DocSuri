@@ -178,10 +178,13 @@ INTEGRATION_HALVES = {
         "test_paper_assets.py",
         # Step 86(a): no secret in any log, observation, incident or ledger record.
         "test_log_exposure.py",
-    ),
-    "integration-2": (
+        # 2026-12-09: `integration-2` reached the 300 s bound on a slower runner (293 s,
+        # stopped) while this part took 195.5 s; its first three files move here, so the
+        # files still run in the same order.
         "test_complete_library.py",
         "test_lifecycle_manifest.py", "test_navigation_api.py",
+    ),
+    "integration-2": (
         "test_operations_api.py", "test_personal_settings.py",
         "test_production_restore.py",
         "test_reactivation.py", "test_rehearsal_bound.py", "test_restore_verification.py",
