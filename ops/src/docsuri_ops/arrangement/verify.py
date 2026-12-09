@@ -27,6 +27,7 @@ item of the restart phase, recorded as you confirm it.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -67,8 +68,18 @@ def _client_is_pinned(tools, runtime: Path, name: str) -> bool:
         return False
     libraries = tools.libraries(program) or []
     libpq = [library for library in libraries if Path(library).name.startswith("libpq.")]
-    own = str(runtime).rstrip("/") + "/"
-    return bool(libpq) and all(library.startswith(own) for library in libpq)
+    return bool(libpq) and all(_inside(runtime, library) for library in libpq)
+
+
+def _inside(runtime: Path, library: str) -> bool:
+    """An absolute path whose real location, after `..` and every symlink are resolved,
+    is under the runtime's real folder. A name that only starts with the runtime's path
+    as a string (`<runtime>/../elsewhere/...`, or a symlink under the runtime that points
+    outside it) does not pass."""
+    if not library.startswith("/"):
+        return False
+    real = Path(os.path.realpath(library))
+    return real.is_relative_to(Path(os.path.realpath(runtime)))
 
 
 def _runtime_clients_pinned(tools, runtime: Path) -> bool:

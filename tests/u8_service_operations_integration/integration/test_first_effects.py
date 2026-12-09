@@ -935,6 +935,46 @@ def test_an_unclear_export_effect_counts_from_its_acceptance(export_stand_in, tm
     assert 0 < status["oldestUnknownSeconds"] <= 4 * 3600 + 1
 
 
+def test_the_acceptance_age_counts_accepted_and_executing_effects(export_stand_in, tmp_path):
+    """NFR9.2, export: the acceptance statement covers every state that is not yet
+    terminal, not only `unknown`. An effect made through U6's own lane flows is read
+    while accepted and again once claimed (executing), both from its stored acceptance;
+    a terminal effect leaves the statement with no age. Dropping either state from
+    `EXPORT_OLDEST_ACCEPTANCE` fails this test."""
+    from backend.modules.operations.producers import EXPORT_OLDEST_ACCEPTANCE, ExportProducer
+    from backend.u8_policy import PRODUCTION_OPERATIONS
+    from tests.u6_approved_export import export_rows
+
+    standin, authority = export_stand_in
+    connect = standin.connect
+    lr = lf.build(standin.transactions, connect, authority, tmp_path, fresh=False)
+    flow = lf.pressed(lr)
+    effect = lf.effect_id(flow["effect"])
+
+    def read(now) -> tuple[str, int | None]:
+        def run(conn):
+            state = conn.execute("SELECT state FROM export.effect WHERE id=%s",
+                                 (effect,)).fetchone()["state"]
+            return state, conn.execute(EXPORT_OLDEST_ACCEPTANCE,
+                                       {"now": now}).fetchone()["oldest"]
+        return standin.transactions.run("export", run)
+
+    with connect("export") as conn:
+        accepted = conn.execute("SELECT accepted_at FROM export.effect WHERE id=%s",
+                                (effect,)).fetchone()["accepted_at"]
+    bound = PRODUCTION_OPERATIONS.export_degraded_after_seconds
+    late = accepted + dt.timedelta(seconds=bound + 1)
+    assert read(late) == ("accepted", bound + 1)
+    with connect("export") as conn:
+        export_rows.claim(conn, effect)
+    assert read(late) == ("executing", bound + 1)
+    observed = ExportProducer(standin.transactions, PRODUCTION_OPERATIONS).observe(late)
+    assert (observed.outcome, observed.reason) == ("degraded", "export-effect-late")
+    on_time = ExportProducer(standin.transactions, PRODUCTION_OPERATIONS).observe(
+        accepted + dt.timedelta(seconds=bound))
+    assert on_time.outcome == "available"
+
+
 # --- Without the provider gate: fail closed (U6's re-check, Major) -------------------------
 
 

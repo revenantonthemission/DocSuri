@@ -163,11 +163,18 @@ describe('states before and after the write', () => {
   });
 
   it('says plainly when the export already started and cannot be cancelled', async () => {
+    // The export starts on the server between the owner's look and the click: reads stay
+    // accepted until the cancel is sent, so a 15 ms poll cannot remove the button before
+    // the click lands (the race that failed this test once in five runs).
+    let started = false;
     const api = new ExportDouble()
       .on('cancel-export-approval', () => {
+        started = true;
         throw envelope('CONFLICT');
       })
-      .on('read-export-effect', () => effect({ state: 'executing', revision: '3' }));
+      .on('read-export-effect', () =>
+        started ? effect({ state: 'executing', revision: '3' }) : effect({ revision: '2' }),
+      );
     outcome(api, effect({ revision: '2' }));
     await userEvent.click(screen.getByTestId('outcome-cancel'));
     expect((await screen.findByTestId('outcome-notice')).textContent).toContain(

@@ -994,6 +994,10 @@ class ModelsProducer(Producer):
         return AVAILABLE
 
 
+# The one word the search model's re-pin embeds (performance-design.md:122).
+REPIN_WORD = "search"
+
+
 class OllamaTags:
     """The shared model runtime on its loopback address, for the production profile.
 
@@ -1042,10 +1046,13 @@ class OllamaTags:
         return self._bounded(PROBE_SECONDS, read)
 
     def repin(self, model: str, *, keep_alive: int) -> None:
+        """Repeat a one-word embedding, as performance-design.md says the search probe
+        does: an empty input may return without computing anything, so the word makes
+        the runtime run the model it is asked to keep resident."""
         from backend.u8_provider_probes import REPIN_SECONDS
 
         def post(client) -> None:
-            client.post("/api/embed", json={"model": model, "input": "",
+            client.post("/api/embed", json={"model": model, "input": REPIN_WORD,
                                             "keep_alive": keep_alive}).raise_for_status()
 
         self._bounded(REPIN_SECONDS, post)
