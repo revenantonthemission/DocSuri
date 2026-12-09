@@ -150,7 +150,7 @@ Cloudflare's edge may also cache the content-hashed files under their `public` h
 | Part | Budget | How it is held |
 |---|---|---|
 | v2's host and workers together | under 4 GiB resident at 20 users | no corpus in memory, since search runs in PostgreSQL (P1); measured in the performance phase and the soak |
-| v2's PostgreSQL instance | `shared_buffers = 512MB`, at most 50 connections, `work_mem = 16MB`, `maintenance_work_mem = 256MB` | the HNSW index, about 0.25 GB at 60,000 chunks, is read through shared buffers and the system's file cache |
+| v2's PostgreSQL instance | `shared_buffers = 512MB`, at most 50 connections, `work_mem = 16MB`, `maintenance_work_mem = 256MB` | the HNSW index, about 0.49 GB at 60,000 chunks (corrected 2026-12-09 from about 0.25 GB; correction 193), is read through shared buffers and the system's file cache |
 | The model runtime | about 1.1 GiB always, up to about 5.6 GiB while research runs | P2, P3 |
 | v1's data plane and application, and macOS | the rest of the 24 GiB | v1 until it retires |
 
