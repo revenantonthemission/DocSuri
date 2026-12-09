@@ -1352,7 +1352,8 @@ def test_while_provider_models_is_observed_unavailable_only_its_probe_reaches_th
         probe_models(composition)
         probed = model.requests[before:]
         assert [request.url.path for request in probed] == ["/api/tags", "/api/embed"]
-        assert json.loads(probed[1].content)["input"] == ""  # the probe's own re-pin
+        # The probe's own re-pin: a one-word embedding (performance-design.md:122).
+        assert json.loads(probed[1].content)["input"] == "search"
         assert composition.capability_states()["provider.models"]["state"] == "available"
         for _ in range(4):
             lane.turn()
