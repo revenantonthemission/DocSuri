@@ -230,7 +230,7 @@ def test_no_u8_floor_bound_budget_or_target_is_lowered_and_no_file_leaves_a_cove
     assert phases.SCRAM_RECONSIDER_MS == 20.0 and phases.SCRAM_LOGINS_PER_OWNER == 20
     assert phases.SCRAM_SECONDS == 20
     assert phases.LOAD_TURNS == ("settings-read", "search", "session-read", "search")
-    assert runner.PHASE_SECONDS == 300 and runner.MAX_RSS == 1024**3
+    assert runner.PHASE_SECONDS == 450 and runner.MAX_RSS == 1024**3
     assert conftest.MAX_SYNTHETIC_ACCOUNTS == u8_fixtures.MAX_ACCOUNTS == (
         U8_SYNTHETIC_POLICY.max_accounts) == 20
     assert phases.RESTART_READY_SECONDS == 180 and phases.RESTART_MARGIN_SECONDS == 30

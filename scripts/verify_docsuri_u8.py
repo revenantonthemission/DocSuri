@@ -133,7 +133,7 @@ LABEL = "dev.docsuri.u8.run"
 POLICY = "u8-synthetic-v1"
 # One bound for every supervised phase. An overrun fails the phase; it is never
 # escaped by splitting a pass, excluding tests or lowering a floor.
-PHASE_SECONDS = 300
+PHASE_SECONDS = 450  # 300 until 2026-12-09 (your decision: runners ran ~1.6x slower)
 # A realm's retention from setup: exactly 24 hours (U8 plan Step 95(d)).
 REALM_SECONDS = 86400
 MAX_LOG = 16 * 1024**2

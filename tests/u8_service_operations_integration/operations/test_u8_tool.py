@@ -1210,7 +1210,7 @@ def test_the_operations_phase_runs_each_half_under_its_own_bound(runner, monkeyp
 
     # The real supervisor's bound, read before the fakes replace it.
     bound = inspect.signature(runner.bounded_process).parameters["seconds"].default
-    assert bound == runner.PHASE_SECONDS == 300
+    assert bound == runner.PHASE_SECONDS == 450
     for folder, parts in (("component", runner.COMPONENT_HALVES),
                           ("operations", runner.OPERATIONS_HALVES)):
         calls, written = phase_fakes(runner, monkeypatch, tmp_path)
@@ -1223,12 +1223,12 @@ def test_the_operations_phase_runs_each_half_under_its_own_bound(runner, monkeyp
                 f"{runner.TEST_ROOT}/{folder}/{name}" for name in parts[half]]
             assert f"--junitxml={tmp_path / f'{half}.xml'}" in call["args"]
             assert "--cov" not in call["args"]
-            # No bound is passed, so each child has the supervisor's own 300 s bound.
+            # No bound is passed, so each child has the supervisor's own 450 s bound.
             assert "seconds" not in call["options"]
         # Each part writes one evidence file, under its own name and bound.
         evidence = sorted(written.values(), key=lambda item: item["phase"])
         assert [item["phase"] for item in evidence] == list(parts)
-        assert all(item["phaseBoundSeconds"] == 300 and item["exitCode"] == 0 and
+        assert all(item["phaseBoundSeconds"] == 450 and item["exitCode"] == 0 and
                    item["tests"] == 1 for item in evidence)
         assert all(name.startswith(f"{item['phase']}-evidence-")
                    for name, item in written.items())
