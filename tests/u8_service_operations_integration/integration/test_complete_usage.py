@@ -180,3 +180,11 @@ def test_settlement_and_release_go_through_the_rows_the_records_show(
             "SELECT id,disposition FROM usage.reservation WHERE id = ANY(%s)",
             ([committed["id"], released["id"]],)).fetchall())
     assert dispositions == {committed["id"]: "committed", released["id"]: "released"}
+    # Its admission was written open, and its reservation released under a made-up proof.
+    # Left open, it turns five minutes old during a later file, PaperAssistance's owner
+    # sweep re-rejects it, and Usage refuses the sweep's proof as a settlement conflict
+    # (ControlWorker.run_once's ValueError in test_u2_fail_closed.py). Close it as reconciled.
+    with connect("assistance") as conn:
+        conn.execute(
+            "UPDATE assistance.admission SET disposition='rejected',rejection_reconciled=true,"
+            "revision=gen_random_uuid() WHERE operation_id=%s", (released["operation_id"],))
