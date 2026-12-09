@@ -6,6 +6,7 @@ the form is unchanged, and no token is echoed."""
 
 from __future__ import annotations
 
+import secrets
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -20,7 +21,8 @@ from backend.modules.topics.unsubscribe import (
 )
 from backend.u8_outward import maintainer_only
 
-TOKEN = "A" * 43
+# A cancellation token's shape, generated per run (no fixed secret in tests).
+TOKEN = secrets.token_urlsafe(32)
 PLAIN = (
     '<!doctype html><html lang="ko"><meta charset="utf-8"><title>구독 해지</title>'
     "<h1>이메일 구독 해지</h1><p>이 메일의 주제 구독을 해지하려면 확인해 주세요.</p>"
