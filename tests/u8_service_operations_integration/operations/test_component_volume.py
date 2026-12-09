@@ -81,7 +81,8 @@ COMPONENTS: dict[str, dict] = {
         "component/test_account_mail.py", "component/test_allowance.py",
         "repository/test_entry_limits.py", "integration/test_sign_in_limits.py",
         "integration/test_admission.py", "integration/test_account_routes.py",
-        "integration/test_account_mail_routes.py", "integration/test_first_sign_in.py"),
+        "integration/test_account_mail_routes.py", "integration/test_first_sign_in.py",
+        "component/test_unsubscribe_notice.py"),
         "reason": "D1, D2, D12 and the provider starts each list required items of their "
                   "own"},
     "the providers": {"files": _files(

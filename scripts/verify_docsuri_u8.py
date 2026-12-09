@@ -285,6 +285,8 @@ COMPONENT_HALVES = {
         "test_research_participant.py", "test_retained_copies.py",
         "test_retention_date.py", "test_tombstones.py", "test_transactions_scram.py",
         "test_u2_seam_defaults.py", "test_u5_seam_defaults.py", "test_u7_seam_defaults.py",
+        # NFR1.3: the email cancellation page's maintenance notice.
+        "test_unsubscribe_notice.py",
         # Step 52(h): the dispatch's and the export lane's per-item hooks.
         "test_job_hook_defaults.py",
         # Step 54(f): one password check at a time, each waiting at most two seconds.
