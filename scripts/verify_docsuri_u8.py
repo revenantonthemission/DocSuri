@@ -225,8 +225,8 @@ OPERATIONS_HALVES = {
         "test_production_migration_words.py",
         "test_recovery_words.py", "test_release_guard.py", "test_role_page_reads.py",
         "test_root_jobs.py", "test_snapshot_archives.py",
-        "test_templates.py", "test_u2_ci_coverage.py", "test_u2_restore_image.py",
-        "test_u3_scope.py", "test_u4_scope.py", "test_u8_phase_helpers.py",
+        "test_u2_ci_coverage.py", "test_u2_restore_image.py",
+        "test_u3_scope.py", "test_u4_scope.py",
     ),
     "operations-2": (
         "test_allowlist_sites.py", "test_assemblies_alone.py", "test_availability.py",
@@ -243,6 +243,9 @@ OPERATIONS_HALVES = {
         "test_backup_agent_commands.py", "test_backup_agent_disposal.py",
         "test_backup_agent_writing.py", "test_production_wiring.py",
         "test_standing_lanes.py", "test_scram_sites.py",  # Step 164(i), NFR3.3
+        # 2026-12-09: `operations-1` reached the 300 s bound twice on slower runners (293 s,
+        # stopped), with 267.6 s on a fast one; the phase helpers and templates move here.
+        "test_u8_phase_helpers.py", "test_templates.py",
         # Step 52(h): U6's lane, service and binding import no U8 module.
         "test_u6_scope.py",
         # Step 97(a), (g): Ruff on U8's targets with E,F,I,UP,B at 100 (Step 95(l)).
