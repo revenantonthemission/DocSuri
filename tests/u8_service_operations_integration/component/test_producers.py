@@ -302,7 +302,9 @@ def digest_topic(conn, key: str, *, owner, cadence: str = "daily",
                  time: str = "09:00", day: str | None = None):
     """A followed topic with its settings, through the topics login, owned by an
     account from `standin_account(standin, ..., grant=False)` (U8 unit-test
-    instructions, the digest tests): never a made-up owner id."""
+    instructions, the digest tests): never a made-up owner id. The statement tests
+    pass `consent=False`, so a topic whose run they end never becomes a due
+    delivery, which `DigestProducer` would count as late."""
     topic = uuid4()
     conn.execute("INSERT INTO topics.followed_topic(id,account_id,topic_key,display_name)"
                  " VALUES(%s,%s,%s,%s)", (topic, owner, f"digest-{key}",
@@ -357,7 +359,8 @@ def test_digests_degrade_and_count_from_their_stored_runs(realm):
     utc_zone = zone_snapshot("UTC")
     older, younger = utc(ahead, 7, 30), utc(ahead + 5 * DAY, 6, 10)
     with production_stand_in(realm) as standin:
-        owner = standin_account(standin, "digest-counts", grant=False).account_id
+        owner = standin_account(standin, "digest-counts", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             topics = {key: digest_topic(conn, key, owner=owner) for key in ("b", "a")}
             runs = write_digest_runs(conn, topics["b"], [
@@ -397,20 +400,22 @@ def test_a_re_set_run_counts_from_its_recorded_instant_in_every_pending_state(re
     import itertools
 
     from backend.u8_policy import PRODUCTION_OPERATIONS
-    from tests.u8_service_operations_integration.host_flows import production_stand_in
+    from tests.u8_service_operations_integration.host_flows import (
+        production_stand_in,
+        standin_account,
+    )
 
     today = dt.datetime.now(dt.UTC).date()
     instants = {"three days back": utc(today - 3 * DAY, 7, 30),
                 "two days ahead": utc(today + 2 * DAY, 7, 30)}
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
+        owner = standin_account(standin, "digest-re-set", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             for state, change, when in itertools.product(PENDING, RESETS, instants):
                 case, instant = (state, change, when), instants[when]
-                # A made-up owner per case, as before PR #59: with one stand-in account
-                # this test fails on CI for a cause not yet traced (the run's log
-                # keeps no traceback). Owed: an owner from `standin_account`.
-                topic = digest_topic(conn, uuid4().hex[:12], owner=uuid4())
+                topic = digest_topic(conn, uuid4().hex[:12], owner=owner)
                 run = write_digest_runs(
                     conn, topic, [("R", instant.date(), DIGEST_CONTENT, STEPS_TO[state])],
                     snapshot=zone_snapshot("UTC"), instants={"R": instant})["R"]
@@ -433,7 +438,8 @@ def test_a_late_prepared_run_counts_from_its_scheduled_instant_not_its_preparati
     instant = utc(dt.datetime.now(dt.UTC).date() - 3 * DAY, 7, 30)
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
-        owner = standin_account(standin, "digest-late-prepared", grant=False).account_id
+        owner = standin_account(standin, "digest-late-prepared", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             late = write_digest_runs(
                 conn, digest_topic(conn, "late", owner=owner),
@@ -459,7 +465,8 @@ def test_the_oldest_pending_run_is_the_one_counted(realm):
     older, younger = utc(today - 5 * DAY, 7, 30), utc(today - 2 * DAY, 6, 10)
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
-        owner = standin_account(standin, "digest-oldest", grant=False).account_id
+        owner = standin_account(standin, "digest-oldest", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             # The younger run is written first, so neither insertion order decides.
             write_digest_runs(
@@ -488,7 +495,8 @@ def test_a_pending_run_with_no_recorded_instant_is_never_hidden(realm):
     past = dt.datetime.now(dt.UTC).date() - 3 * DAY
     with production_stand_in(realm) as standin:
         seen = digest_seen(p.DigestProducer(standin.transactions, PRODUCTION_OPERATIONS))
-        owner = standin_account(standin, "digest-no-instant", grant=False).account_id
+        owner = standin_account(standin, "digest-no-instant", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             for state in PENDING:
                 bare = write_digest_runs(
@@ -763,7 +771,8 @@ def test_terminal_runs_never_count_as_pending_however_many_there_are(realm):
 
     past = dt.datetime.now(dt.UTC).date() - 3 * DAY
     with production_stand_in(realm) as standin:
-        owner = standin_account(standin, "digest-terminal", grant=False).account_id
+        owner = standin_account(standin, "digest-terminal", grant=False,
+                                consent=False).account_id
         with standin.connect("topics", autocommit=True) as conn:
             moved = []
             for key in ("t1", "t2", "t3"):

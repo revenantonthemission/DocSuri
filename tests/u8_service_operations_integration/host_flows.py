@@ -746,9 +746,13 @@ class ModelStandIn:
         return [json.loads(r.content) for r in self.requests if r.url.path == path]
 
 
-def standin_account(standin: ProductionStandIn, suffix: str, *, grant: bool = True):
+def standin_account(standin: ProductionStandIn, suffix: str, *, grant: bool = True,
+                    consent: bool = True):
     """A synthetic account with a live session on the stand-in, granted its usage under
-    production's policy (`grantImportedUsage`, as the migration grants it)."""
+    production's policy (`grantImportedUsage`, as the migration grants it).
+    `consent=False` withholds its `local-research` consent, so
+    `accounts.digest_recipient` refuses it and none of its topics is ever a due
+    delivery (the digest statement tests, which write their runs by hand)."""
     from psycopg.types.json import Jsonb
 
     from backend.modules.accounts.u8_control_policy import PRODUCTION_POLICY
@@ -763,7 +767,7 @@ def standin_account(standin: ProductionStandIn, suffix: str, *, grant: bool = Tr
             "authority_revision,display_name) VALUES(%s,%s,'not-login-material',true,true,%s,"
             "'synthetic')", (owner, f"{suffix}-{owner}@fixture.invalid", revision))
         conn.execute("INSERT INTO accounts.consent(account_id,purpose,granted) "
-                     "VALUES(%s,'local-research',true)", (owner,))
+                     "VALUES(%s,'local-research',%s)", (owner, consent))
         conn.execute(
             "INSERT INTO accounts.session(id,account_id,token_hash,csrf_hash,authority_revision,"
             "expires_at) VALUES(%s,%s,%s,%s,%s,clock_timestamp()+interval '30 minutes')",
