@@ -35,6 +35,9 @@ export const owner = {
   connectionId: '',
   effectId: '',
   orcidLinkId: '',
+  // memberA's unconfirmed second-factor enrollment (`beginEnrollment`).
+  mfaEnrollmentId: '',
+  mfaDelivery: '',
   // memberA's paper-assistance counters for the period, once it has spent in it.
   spent: 0,
 };
@@ -76,9 +79,12 @@ function attachmentBody(contextId: string) {
   return { contextId, attachmentId: madeUpId() };
 }
 
-/** A made-up enrollment with a made-up proof; never an account's password. */
-function materialBody() {
-  return { enrollmentId: madeUpId(), deliveryReference: madeUpId(), currentProof: madeUpHash() };
+/** The calling member's own password: the material read asks for it again, so each pass
+ * sets its own and only the enrollment's owner check can refuse. */
+export const caller = { proof: '' };
+
+function materialBody(enrollmentId: string, deliveryReference: string) {
+  return { enrollmentId, deliveryReference, currentProof: caller.proof };
 }
 
 const LIST_PROBES: Record<string, Probe> = {
@@ -261,15 +267,27 @@ const ORCID_PROBES: Record<string, Probe> = {
   },
 };
 
-// The two rows the table marks `notClaimed`: memberA holds no such record in this realm,
-// so its own request already carries made-up identifiers, and the run shows only that
-// the answers are alike. The three switched-off rows after them refuse their owner too
-// (the spec's owner pass asserts that), so no one reads them.
-const NOT_CLAIMED_PROBES: Record<string, Probe> = {
+// memberA's own unconfirmed enrollment. Its material is handed over once: memberA reads
+// one enrollment's, then begins another that memberB asks for, fresh and never read.
+const MFA_PROBES: Record<string, Probe> = {
   mfaMaterial: {
-    real: () => [post('c02/access-retrieve-mfa-enrollment-material', materialBody())],
-    madeUp: () => post('c02/access-retrieve-mfa-enrollment-material', materialBody()),
+    real: () => [
+      post(
+        'c02/access-retrieve-mfa-enrollment-material',
+        materialBody(owner.mfaEnrollmentId, owner.mfaDelivery),
+      ),
+    ],
+    madeUp: () =>
+      post('c02/access-retrieve-mfa-enrollment-material', materialBody(madeUpId(), madeUpId())),
+    markers: () => [owner.mfaEnrollmentId],
   },
+};
+
+// The row the table marks `notClaimed`: no member holds a limited lifecycle session in
+// this journey, so its request carries made-up identifiers and the run shows only that
+// the answers are alike; the integration test the row names proves both answers. The
+// three switched-off rows after it refuse their owner too (the owner pass asserts that).
+const NOT_CLAIMED_PROBES: Record<string, Probe> = {
   lifecycleRequest: {
     real: () => [post('c02/lifecycle-inspect', { lifecycleRequestId: madeUpId() })],
     madeUp: () => post('c02/lifecycle-inspect', { lifecycleRequestId: madeUpId() }),
@@ -303,9 +321,32 @@ export const PROBES: Record<string, Probe> = {
   ...JOB_PROBES,
   ...RECORD_PROBES,
   ...ORCID_PROBES,
+  ...MFA_PROBES,
   ...NOT_CLAIMED_PROBES,
   ...ASSET_PROBES,
 };
+
+/** Every account identifier in an answer that is not the caller's. */
+export function foreignAccounts(text: string, accountId: string): string[] {
+  return [...text.matchAll(/"(?:accountId|ownerId)":"([0-9a-f-]{36})"/g)]
+    .map((match) => match[1] ?? '')
+    .filter((found) => found !== accountId);
+}
+
+/** memberA begins a second-factor enrollment it never confirms (only an active one is
+ * met at sign-in), and is the caller whose password the material read asks for. */
+export async function beginEnrollment(page: Page, password: string) {
+  const consents = await apiCall(page, '/api/v2/c02/access-list-consents', LIMIT);
+  const answer = await apiCall(page, '/api/v2/c02/access-begin-mfa-enrollment', {
+    currentProof: password,
+    policyRef: (consents.body as { policyRef: object }).policyRef,
+  });
+  expect(answer.status, 'memberA begins an enrollment').toBe(200);
+  const begun = answer.body as { enrollmentId: string; deliveryReference: string };
+  owner.mfaEnrollmentId = begun.enrollmentId;
+  owner.mfaDelivery = begun.deliveryReference;
+  caller.proof = password;
+}
 
 /** One paper-assistance request of memberA's in this period, accepted and run as the
  * fixtures run its ready job (`browser_harness spend-assistance`): the browser's own

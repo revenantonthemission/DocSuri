@@ -37,8 +37,11 @@ import {
 import {
   LIMIT,
   PROBES,
+  beginEnrollment,
+  caller,
   firstMatch,
   firstTurn,
+  foreignAccounts,
   heldTurn,
   listSessions,
   longestList,
@@ -200,13 +203,6 @@ function shape(answer: Answer): [number, string | null, string] {
   if (typeof frames !== 'string') return [answer.status, answer.code, ''];
   const event = /event: ([a-z-]+)/.exec(frames)?.[1] ?? '';
   return [answer.status, answer.code, `${event}${/NOT_FOUND/.test(frames) ? ':NOT_FOUND' : ''}`];
-}
-
-/** Every account identifier in an answer that is not the caller's. */
-function foreignAccounts(text: string, accountId: string): string[] {
-  return [...text.matchAll(/"(?:accountId|ownerId)":"([0-9a-f-]{36})"/g)]
-    .map((match) => match[1] ?? '')
-    .filter((found) => found !== accountId);
 }
 
 // --- The passes ----------------------------------------------------------------------------
@@ -530,8 +526,10 @@ test('[J03] memberA owns a topic, a research session and a ready novelty result'
   const orcid = { accountId: account.accountId, action: 'add' };
   owner.orcidLinkId = harness<{ linkId: string }>('orcid-link', orcid).linkId;
   await spendAssistance(page);
+  await beginEnrollment(page, account.password);
   // Each of memberA's records reads for memberA, on every row of the table.
   await ownerPass(page, account.accountId);
+  await beginEnrollment(page, account.password); // memberB's: fresh, its material unread
   const assets = await readOwnerAssets(page, 'owner');
   expectOwnerAssets(assets);
   ownerAsset = assets;
@@ -589,6 +587,7 @@ test('[J03] memberB sees none of them in any list and reads none of them', async
   );
   const account = fixtures().accounts.memberB;
   await login(page, account);
+  caller.proof = account.password;
   await makeOtherRecords(page);
   await expectViewsWithoutOwner(page);
   await otherPass(page, 'other', account.accountId);
@@ -766,7 +765,7 @@ test('[J03] every owner row was asked as its owner, as the other member and sign
     }
     // The rows whose probe cannot fail in this realm: listed, and recorded as not claimed.
     const marked = PROBED.filter((row) => row.notClaimed !== undefined);
-    expect.soft(marked).toHaveLength(2);
+    expect.soft(marked).toHaveLength(1);
     await info.attach('isolation-not-claimed', {
       body: JSON.stringify({ rows: marked.map((row) => row.path), owner: notClaimed }, null, 2),
       contentType: 'application/json',

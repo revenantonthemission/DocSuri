@@ -899,3 +899,50 @@ def test_a_withdrawal_is_confirmed_requested_and_read_through_its_limited_cookie
     }, csrf_of(client))
     assert reactivated.status_code == 200, reactivated.text
     assert reactivated.json()["access"] == "reactivation_pending"
+
+
+def withdrawn(client, d1_entry) -> str:
+    """The signed-in member withdraws; its client keeps the limited status cookie. Returns
+    the request's identifier."""
+    prepared = post(client, "/api/v2/c02/access-prepare-lifecycle", {
+        "action": "withdraw", "expectedRevision": read_profile(client)["lifecycleRevision"],
+        "currentProof": SIGN_IN_PASSWORD, "policyRef": d1_entry.control_policy.reference,
+    }, csrf_of(client))
+    assert prepared.status_code == 200, prepared.text
+    requested = post(client, "/api/v2/c02/lifecycle-request", {
+        "action": "withdraw", "confirmationRef": prepared.json()["confirmationRef"],
+        "policyRef": d1_entry.control_policy.reference,
+    }, csrf_of(client))
+    assert requested.status_code == 200, requested.text
+    return requested.json()["lifecycleRequestId"]
+
+
+def test_a_limited_cookie_reads_its_own_withdrawal_and_no_other_members(
+    member, realm, d1_entry, sign_in_account, own_address, forget_waits,
+):
+    """L4-13's lifecycle-inspect row, which the browser table marks `notClaimed` (no member
+    holds a limited session in that journey), on the composed host (your decision of
+    2026-12-10): two members each withdraw and keep their own limited status cookie. Each
+    reads its own request; asking for the other's answers exactly as a made-up identifier
+    does, in both directions."""
+    client_a = member[0]
+    _, email_b = sign_in_account("isolation-member")
+    forget_waits.append(email_b)
+    lifecycle = configure_lifecycle(d1_entry, LIFECYCLE_MANIFEST)
+    with account_client(realm, d1_entry, lifecycle, address=own_address) as client_b:
+        signed_in = sign_in(client_b, email_b)
+        assert signed_in.status_code == 200, signed_in.text
+        ids = {"a": withdrawn(client_a, d1_entry), "b": withdrawn(client_b, d1_entry)}
+
+        def inspect(client, identifier: str):
+            answer = post(client, "/api/v2/c02/lifecycle-inspect",
+                          {"lifecycleRequestId": identifier}, csrf_of(client))
+            body = answer.json()
+            return answer.status_code, body.get("code"), body.get("lifecycleRequestId")
+
+        for own, client, foreign in (("a", client_a, "b"), ("b", client_b, "a")):
+            # The positive control: its owner reads its own request.
+            assert inspect(client, ids[own]) == (200, None, ids[own])
+            made_up = inspect(client, str(uuid4()))
+            assert made_up[0] != 200
+            assert inspect(client, ids[foreign]) == made_up
