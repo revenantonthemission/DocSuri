@@ -32,6 +32,8 @@ import json
 import os
 import stat
 import sys
+import time
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -474,7 +476,7 @@ class FoldersDatabasePhase:
         found.append(file_change(ctx, self.name, plist))
         if ctx.tools.job_state("org.docsuri.v2.postgres") is None:
             found.append(Change(self.name, "job", "org.docsuri.v2.postgres", "absent -> started",
-                                lambda: ctx.tools.bootstrap(plist.target)))
+                                lambda: start_database_job(ctx, plist.target)))
         missing = [key for key, present in holders(ctx).items() if not present]
         if missing or not all(ctx.database.identities().values()):
             found.append(Change(
@@ -1008,7 +1010,66 @@ def production_context(settings: dict, *, clock: Callable[[], dt.datetime]) -> I
     ctx.stage_release = stager.stage_checked
     ctx.migrate = installer_migrate
     ctx.control_key_start = installer_control_key_start
+    # Phase 5 asks the model runtime it has just started which models it serves (the
+    # rehearsal of 2026-12-10 found this unset, so the empty default failed the pins).
+    ctx.model_tags = model_runtime_tags
     return ctx
+
+
+DATABASE_READY_SECONDS = 60.0
+MODEL_RUNTIME_SECONDS = 90.0
+MODEL_RUNTIME_TAGS = "http://127.0.0.1:11434/api/tags"
+
+
+def wait_until(ready: Callable[[], bool], *, seconds: float, interval: float = 0.5,
+               clock: Callable[[], float] = time.monotonic,
+               sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Whether `ready` answers True within `seconds`, asked every `interval`."""
+    deadline = clock() + seconds
+    while True:
+        if ready():
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(interval)
+
+
+def start_database_job(ctx: InstallContext, definition: Path) -> None:
+    """The database job bootstrapped, then waited on until the server accepts connections
+    on its socket: launchd answers before PostgreSQL listens, and the rehearsal of
+    2026-12-10 met psql refused in that gap."""
+    ctx.tools.bootstrap(definition)
+    if not wait_until(ctx.database.ready, seconds=DATABASE_READY_SECONDS):
+        raise PhaseFailed("database-not-ready")
+
+
+def model_runtime_tags(url: str = MODEL_RUNTIME_TAGS, *,
+                       seconds: float = MODEL_RUNTIME_SECONDS,
+                       sleep: Callable[[float], None] = time.sleep,
+                       clock: Callable[[], float] = time.monotonic) -> dict:
+    """`/api/tags` of the model runtime on loopback, asked until it answers with every
+    pinned model or `seconds` pass (the system job has only just been bootstrapped).
+    Answers the last answer read, or `{}` when none was."""
+    from docsuri_ops.local_models import MODEL_PINS
+
+    last: dict = {}
+
+    def answered() -> bool:
+        nonlocal last
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 - loopback
+                value = json.loads(response.read(1 << 20))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(value, dict):
+            return False
+        last = value
+        names = {item.get("name") for item in value.get("models", [])
+                 if isinstance(item, dict)}
+        return set(MODEL_PINS) <= names
+
+    wait_until(answered, seconds=seconds, interval=1.0, clock=clock, sleep=sleep)
+    return last
 
 
 def installer_migrate(ctx: InstallContext) -> dict:
