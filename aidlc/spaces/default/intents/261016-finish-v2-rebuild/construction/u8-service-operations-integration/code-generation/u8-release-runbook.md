@@ -72,6 +72,10 @@ No other workflow reports these four names. U2's, U4's and U6's lanes report bar
 `frontend`, `backend` and the like, which protection does not require, so they neither
 satisfy nor hold the complete verification (review finding R-13).
 
+`macos-filesystem` always runs for main. For develop it runs only when a path it tests
+changes, and otherwise reports skipped, which counts as passed (decided 2026-12-10, after
+GitHub's macOS arm64 runners ran out on 2026-12-09 and turned every pull request red).
+
 Do not require the per-unit lanes (U1–U7): they run only when their paths change, so a
 required one could hold a pull request forever.
 
