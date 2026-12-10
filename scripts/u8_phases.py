@@ -170,8 +170,8 @@ def record(runner, phase: str, evidence: dict) -> dict:
     runner.private_json(path, evidence)
     summary = {key: evidence.get(key) for key in (
         "phase", "exitCode", "tests", "failures", "errors", "skipped", "failureCategory",
-        "failureReason", "durationSeconds", "skippedReason", "sourceChangedDuringRun",
-        "missingCaptures", "failedTests", "horizon", "readySeconds", "crashRecovery")}
+        "failureReason", "durationSeconds", "skippedReason", "sourceChangedDuringRun", "horizon",
+        "missingCaptures", "failedTests", "readySeconds", "crashRecovery", "lastPoll")}
     print(json.dumps({key: value for key, value in summary.items() if value is not None}))
     if evidence["exitCode"]:
         raise runner.Refused(f"U8 phase {phase} failed; evidence preserved")
@@ -2537,6 +2537,12 @@ def wait_first_ready(runner, process, deadline: float) -> bool:
     return False
 
 
+# The last poll of `wait_ready_afresh`: the required capabilities not yet observed afresh,
+# and the ready answer once none were missing. A window that passes records it as
+# `lastPoll`, so the log says what never came back.
+LAST_POLL: dict = {}
+
+
 def wait_ready_afresh(runner, value: dict, process, horizon: int, begun: float,
                       deadline: float) -> float | None:
     """Seconds from `begun` to the first ready answer given while every required
@@ -2554,8 +2560,12 @@ def wait_ready_afresh(runner, value: dict, process, horizon: int, begun: float,
             fresh = observed_afresh(runner, value, horizon)
         except psycopg.Error:
             fresh = set()
-        if REQUIRED <= fresh and local_ready():
-            return ready_figure(begun)
+        missing = REQUIRED - fresh
+        LAST_POLL.update(missingAfresh=sorted(missing), localReady=None)
+        if not missing:
+            LAST_POLL["localReady"] = local_ready()
+            if LAST_POLL["localReady"]:
+                return ready_figure(begun)
         time.sleep(POLL_SECONDS)
     return None
 
@@ -2663,6 +2673,7 @@ def run_restart(runner, path: Path, kind: str) -> dict:
                 "readySeconds": None, "resources": resources}
     log = runner.RUN / f"u8-realm-{phase}-{time.time_ns()}.log"
     state: dict = {"process": None}
+    LAST_POLL.clear()
     try:
         state["process"] = start_realm(runner, path, log, staged=False)
         evidence["realmLog"] = log.name
@@ -2681,6 +2692,8 @@ def run_restart(runner, path: Path, kind: str) -> dict:
         # realm process is stopped here.
         if state["process"] is not None:
             runner.stop(state["process"])
+    if evidence["readySeconds"] is None and LAST_POLL:
+        evidence["lastPoll"] = dict(LAST_POLL)
     if "exitCode" not in evidence:
         ready = evidence["readySeconds"]
         failed = ready is None or ready >= RESTART_READY_SECONDS or (
