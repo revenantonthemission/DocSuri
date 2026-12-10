@@ -170,8 +170,8 @@ def record(runner, phase: str, evidence: dict) -> dict:
     runner.private_json(path, evidence)
     summary = {key: evidence.get(key) for key in (
         "phase", "exitCode", "tests", "failures", "errors", "skipped", "failureCategory",
-        "durationSeconds", "skippedReason", "sourceChangedDuringRun", "missingCaptures",
-        "failedTests")}
+        "failureReason", "durationSeconds", "skippedReason", "sourceChangedDuringRun",
+        "missingCaptures", "failedTests", "horizon", "readySeconds", "crashRecovery")}
     print(json.dumps({key: value for key, value in summary.items() if value is not None}))
     if evidence["exitCode"]:
         raise runner.Refused(f"U8 phase {phase} failed; evidence preserved")
