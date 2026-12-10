@@ -635,6 +635,15 @@ def run_compatibility(runner, path: Path) -> dict:
     if not tree.exists():
         subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", str(tree), tag],
                        check=True, capture_output=True, timeout=120)
+    # The tag's journeys act on the realm through its own harness, run by
+    # `<tag>/backend/.venv/bin/python` (helpers.ts); a fresh worktree has no environment, so
+    # every harness journey failed (J02 and J07, first run against v2.0.0 on 2026-12-10).
+    # The candidate's environment is linked there; the tag's own sources come first on
+    # PYTHONPATH, so the harness is still the tag's.
+    environment = tree / "backend" / ".venv"
+    if not environment.exists() and not environment.is_symlink():
+        environment.parent.mkdir(parents=True, exist_ok=True)
+        environment.symlink_to(ROOT / "backend" / ".venv", target_is_directory=True)
     spec = f"{E2E}/journeys.spec.ts"
     # L1-49: the spec is checked against the tag worktree's own listing, before any child.
     runner.require_test_paths((spec,), root=tree)
