@@ -231,20 +231,38 @@ def valid_form(content_type, body):
         return False
 
 
-def unsubscribe_router(service):
+MAINTENANCE_TEXT = "DocSuri를 점검하고 있습니다. 잠시 후 다시 접속해 주세요."
+# The notice U8's workspace shell shows while admission is maintainer-only (BR6.4,
+# `frontend/src/u8-shell/maintenance-banner.tsx`), with its administrator sign-in link.
+MAINTENANCE_NOTICE = (
+    '<aside data-testid="maintenance-banner"><p>' + MAINTENANCE_TEXT + "</p>"
+    '<a href="/" data-testid="maintenance-admin-sign-in">관리자 로그인</a></aside>'
+)
+
+
+def confirmation_page(*, maintainer_only: bool = False) -> str:
+    """The generic confirmation page. Link scanners only see it; even valid tokens are
+    not looked up on GET, and no token is echoed into HTML or redirects. While
+    admission is maintainer-only (U8's NFR1.3) it carries the maintenance notice; the
+    form is unchanged, so a cancellation still works during the window."""
+    return (
+        '<!doctype html><html lang="ko"><meta charset="utf-8"><title>구독 해지</title>'
+        + (MAINTENANCE_NOTICE if maintainer_only else "")
+        + "<h1>이메일 구독 해지</h1><p>이 메일의 주제 구독을 해지하려면 확인해 주세요.</p>"
+        '<form method="post"><input type="hidden" name="List-Unsubscribe" value="One-Click">'
+        '<button type="submit">구독 해지 확인</button></form></html>'
+    )
+
+
+def unsubscribe_router(service, *, maintainer_only=None):
+    """`maintainer_only`, when given, is asked at each GET whether admission is
+    maintainer-only now (U8's host passes it; U5's own composition does not)."""
     router = APIRouter()
 
     @router.get(PREFIX + "{token}")
     async def confirmation(token: str):
-        # Link scanners only see a generic confirmation; even valid tokens are
-        # not looked up on GET. No token is echoed into HTML or redirects.
-        return HTMLResponse(
-            '<!doctype html><html lang="ko"><meta charset="utf-8"><title>구독 해지</title>'
-            "<h1>이메일 구독 해지</h1><p>이 메일의 주제 구독을 해지하려면 확인해 주세요.</p>"
-            '<form method="post"><input type="hidden" name="List-Unsubscribe" value="One-Click">'
-            '<button type="submit">구독 해지 확인</button></form></html>',
-            headers=HEADERS,
-        )
+        notice = bool(maintainer_only and maintainer_only())
+        return HTMLResponse(confirmation_page(maintainer_only=notice), headers=HEADERS)
 
     @router.post(PREFIX + "{token}")
     async def cancel(request: Request, token: str):

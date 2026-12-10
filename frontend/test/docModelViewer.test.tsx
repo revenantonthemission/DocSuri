@@ -120,6 +120,12 @@ describe('DocModelViewer', () => {
   it('opens the block-zoom overlay over a tapped block and manages focus (D2)', async () => {
     render(<DocModelViewer paperId="2401.00001" version={1} anchor={null} />);
     await screen.findByRole('heading', { name: 'Model Architecture' });
+    // Wait for the async assets fetch too: its arrival gives a new asset map, and a new asset
+    // map clears an open overlay by design. A click that lands as it arrives is closed again
+    // at once (flaky in CI, 2026-12-10). The figure <img> shows only once the assets are in.
+    await waitFor(() =>
+      expect(screen.getAllByRole('img').some((e) => e.tagName === 'IMG')).toBe(true),
+    );
     expect(screen.queryByTestId('block-zoom')).toBeNull();
     // Each figure/table/formula has an adjacent "크게 보기" zoom button (D1).
     const triggers = screen.getAllByRole('button', { name: '크게 보기' });

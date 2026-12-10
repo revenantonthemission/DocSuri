@@ -134,10 +134,14 @@ describe('states before and after the write', () => {
   });
 
   it('cancels once more at the newer revision while the export is still accepted', async () => {
-    // The lane marked the accepted export as waiting, which advanced its revision.
+    // The lane marked the accepted export as waiting, which advanced its revision, after
+    // the owner's look: reads answer revision 2 until the first cancel is sent, so a 15 ms
+    // poll cannot move the step to revision 3 before the click (the same race as below).
+    let asked = false;
     let cancelled = false;
     const api = new ExportDouble()
       .on('cancel-export-approval', (body) => {
+        asked = true;
         if ((body as { expectedRevision: string }).expectedRevision !== '3')
           throw envelope('CONFLICT');
         cancelled = true;
@@ -146,7 +150,7 @@ describe('states before and after the write', () => {
       .on('read-export-effect', () =>
         cancelled
           ? effect({ state: 'cancelled', revision: '4', outcomeReason: 'owner-cancelled' })
-          : effect({ revision: '3' }),
+          : effect({ revision: asked ? '3' : '2' }),
       );
     outcome(api, effect({ revision: '2' }));
     await userEvent.click(screen.getByTestId('outcome-cancel'));
@@ -163,11 +167,18 @@ describe('states before and after the write', () => {
   });
 
   it('says plainly when the export already started and cannot be cancelled', async () => {
+    // The export starts on the server between the owner's look and the click: reads stay
+    // accepted until the cancel is sent, so a 15 ms poll cannot remove the button before
+    // the click lands (the race that failed this test once in five runs).
+    let started = false;
     const api = new ExportDouble()
       .on('cancel-export-approval', () => {
+        started = true;
         throw envelope('CONFLICT');
       })
-      .on('read-export-effect', () => effect({ state: 'executing', revision: '3' }));
+      .on('read-export-effect', () =>
+        started ? effect({ state: 'executing', revision: '3' }) : effect({ revision: '2' }),
+      );
     outcome(api, effect({ revision: '2' }));
     await userEvent.click(screen.getByTestId('outcome-cancel'));
     expect((await screen.findByTestId('outcome-notice')).textContent).toContain(

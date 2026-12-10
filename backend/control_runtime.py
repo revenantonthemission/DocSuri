@@ -78,6 +78,12 @@ class ControlCapacity:
         self.last_bytes = None
         self.probes = 0
 
+    def _admits(self, footprint: int) -> bool:
+        """Whether one observed footprint admits work: the built synthetic rule. A seam
+        whose default is U2's built behaviour (U8 plan Step 44)."""
+        # Reserve at least 20% of the live allowance for admitted commits.
+        return footprint < (512 * 1024 * 1024 * 4 // 5)
+
     def refresh(self):
         token = RECOVERY_REQUEST.set(True)
         try:
@@ -92,8 +98,7 @@ class ControlCapacity:
                 raise ValueError("invalid capacity observation")
             self.last_bytes = sum(values)
             self.probes += 1
-            # Reserve at least 20% of the live allowance for admitted commits.
-            self.admitting = self.last_bytes < (512 * 1024 * 1024 * 4 // 5)
+            self.admitting = self._admits(self.last_bytes)
         except Exception:
             self.admitting = False
             raise
@@ -120,11 +125,13 @@ class ControlAdmission:
         self.capacity = capacity
 
     async def reject(self, send, status, code, message):
+        from .local_browser import request_identifier
+
         payload = json.dumps(
             {
                 "code": code,
                 "messageKey": message,
-                "requestId": "capacity",
+                "requestId": request_identifier("capacity"),
                 "retryable": status == 503,
             }
         ).encode()
@@ -186,6 +193,18 @@ class ControlAdmission:
             self.active[lane] -= 1
 
 
+def failure_site(failure: BaseException) -> str:
+    """`Class@file.py:line` for the innermost frame inside this repository's backend."""
+    import traceback
+
+    site = ""
+    for frame in traceback.extract_tb(failure.__traceback__):
+        path = frame.filename.replace("\\", "/")
+        if "/backend/" in path and "/site-packages/" not in path:
+            site = f"@{path.rsplit('/', 1)[-1]}:{frame.lineno}"
+    return f"{type(failure).__name__}{site}"
+
+
 class ControlLoop:
     """One background pass at a time, finite attempts owned by durable rows."""
 
@@ -221,9 +240,13 @@ class ControlLoop:
                         await execution
                     self.status["passes"] += 1
                     self.status["state"] = "idle"
-                except Exception:
+                except Exception as failure:
                     self.status["failures"] += 1
                     self.status["state"] = "degraded"
+                    # The class and the innermost repository line that raised (fixed
+                    # names and a location, never the message): readiness can say what
+                    # keeps failing.
+                    self.status["lastError"] = failure_site(failure)
                 try:
                     await asyncio.wait_for(self.stopping.wait(), self.interval)
                 except TimeoutError:

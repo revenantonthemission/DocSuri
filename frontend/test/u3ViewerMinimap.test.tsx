@@ -101,7 +101,8 @@ describe('viewer asset states and readiness (u3)', () => {
     await waitFor(
       () => {
         const img = currentFigureImg();
-        if (!img) return;
+        // A missing image must retry: returning would end the wait before it renders.
+        if (!img) throw new Error('figure image not rendered yet');
         expect(img.closest('[data-state]')?.getAttribute('data-state')).toBe('loading');
         expect(screen.getByText('이미지 불러오는 중')).toBeTruthy();
         fireEvent.load(img);
@@ -153,7 +154,8 @@ describe('viewer asset states and readiness (u3)', () => {
     await waitFor(
       () => {
         const img = currentFigureImg();
-        if (!img) return;
+        // A missing image must retry: returning would end the wait before it renders.
+        if (!img) throw new Error('figure image not rendered yet');
         expect(img.getAttribute('src')).toBe('/bff/api/papers/p1/assets/a1');
         fireEvent.load(img);
         expect(img.closest('[data-state]')?.getAttribute('data-state')).toBe('ready');
