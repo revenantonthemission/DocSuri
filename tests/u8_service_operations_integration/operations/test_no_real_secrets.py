@@ -1126,7 +1126,7 @@ EXEMPT = {
     ("scripts/u8_fixtures.py", 675, "'notionToken'"):
         "the record's field name; the token is generated per run",
     # The session answer's field the capacity burst reads its CSRF token from:
-    ("scripts/u8_phases.py", 1861, "'csrfToken'"):
+    ("scripts/u8_phases.py", 1872, "'csrfToken'"):
         "the session answer's field name; the token is the realm's own answer",
     # The re-review of build batch 9b: `diskutil info` answers a keychain test builds before
     # it places them under the `diskutil info` key (they are volume states, not the

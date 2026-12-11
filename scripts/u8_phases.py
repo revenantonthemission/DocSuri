@@ -609,6 +609,11 @@ def previous_tag() -> str | None:
 OFFLINE_INSTALL_FAILED = "the previous release's frontend could not be installed offline"
 
 
+COMPATIBILITY_NOT_FRESH = ("compatibility needs a realm no phase has run in: archive-owned, "
+                           "then setup, migrate, fixtures and the corpus; this one holds "
+                           "evidence files")
+
+
 def run_compatibility(runner, path: Path) -> dict:
     """The previous v2 tag's critical journeys (its own `journeys.spec.ts`, run through
     its own frontend from a worktree at the tag, installed offline from the tag's frozen
@@ -629,6 +634,12 @@ def run_compatibility(runner, path: Path) -> dict:
                     "checkedAt": now()}
         print("compatibility skipped: no v2 tag exists yet")
         return record(runner, "compatibility", evidence)
+    # The tag's journeys expect the state a fresh realm's fixtures leave: run on the realm
+    # the verification run's own journeys used, J07 found member B's job list holding the
+    # candidate's two jobs beside its own (4, not 2; first run against v2.0.0, 2026-12-11).
+    foreign = foreign_evidence(runner)
+    if foreign:
+        raise runner.Refused(f"{COMPATIBILITY_NOT_FRESH} ({', '.join(foreign[:3])})")
     source = source_rule_start(runner)
     started = time.monotonic()
     tree = Path.home() / ".docsuri-u8" / f"compatibility-{tag}"
