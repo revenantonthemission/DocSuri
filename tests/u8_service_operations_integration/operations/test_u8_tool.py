@@ -539,8 +539,11 @@ def test_a_figure_just_below_the_bound_is_never_written_as_the_bound(phases, mon
 
 
 def test_a_first_ready_answer_after_the_margin_sends_no_kill(phases, monkeypatch):
+    from backend.u8_registry import REQUIRED
+
     clock = Clock(85.0)  # 215 s of a 300 s deadline remain
     clocked(phases, monkeypatch, clock)
+    monkeypatch.setattr(phases, "observed_afresh", lambda runner, value, horizon: set(REQUIRED))
 
     def ready() -> bool:
         clock.now = 95.0  # 205 s remain: less than the wait and its margin
@@ -548,7 +551,44 @@ def test_a_first_ready_answer_after_the_margin_sends_no_kill(phases, monkeypatch
 
     monkeypatch.setattr(phases, "local_ready", ready)
     process = SimpleNamespace(poll=lambda: None)
-    assert phases.wait_first_ready(SimpleNamespace(), process, 300.0) is False
+    assert phases.wait_first_ready(SimpleNamespace(), {}, process, 1, 300.0) is False
+
+
+def test_no_kill_while_the_ready_answer_rests_on_an_earlier_realms_rows(phases, monkeypatch):
+    """The host answers ready on the rows the realm before wrote; the kill waits until
+    this realm's own workers have observed every required capability (rows at or after
+    the horizon read before it started), so it never lands on their start."""
+    import psycopg
+
+    from backend.u8_registry import REQUIRED
+
+    clock = Clock()
+    clocked(phases, monkeypatch, clock)
+    monkeypatch.setattr(phases, "local_ready", lambda: True)
+    reads = []
+
+    def observed(runner, value, horizon):
+        reads.append((clock.now, horizon))
+        if clock.now < 1.0:
+            raise psycopg.OperationalError("the realm's database is busy")
+        if clock.now < 3.0:  # workers still composing: only the host's own capability
+            return {"public.static"}
+        return set(REQUIRED)
+
+    monkeypatch.setattr(phases, "observed_afresh", observed)
+    process = SimpleNamespace(poll=lambda: None)
+    assert phases.wait_first_ready(SimpleNamespace(), {}, process, 41, 300.0) is True
+    assert clock.now >= 3.0 and {horizon for _, horizon in reads} == {41}
+
+
+def test_a_realm_whose_workers_never_observe_sends_no_kill(phases, monkeypatch):
+    clock = Clock()
+    clocked(phases, monkeypatch, clock)
+    monkeypatch.setattr(phases, "local_ready", lambda: True)
+    monkeypatch.setattr(phases, "observed_afresh", lambda runner, value, horizon: set())
+    process = SimpleNamespace(poll=lambda: None)
+    assert phases.wait_first_ready(SimpleNamespace(), {}, process, 1, 300.0) is False
+    assert 300.0 - clock.now <= phases.RESTART_READY_SECONDS + phases.RESTART_MARGIN_SECONDS
 
 
 class Killed:
@@ -565,7 +605,8 @@ def restart_runner(runner, phases, monkeypatch, tmp_path, stopped):
     monkeypatch.setattr(phases, "source_rule_start", lambda runner_: {})
     monkeypatch.setattr(phases, "source_rule_end", lambda runner_, source, evidence: evidence)
     monkeypatch.setattr(phases, "record", lambda runner_, phase, evidence: evidence)
-    monkeypatch.setattr(phases, "wait_first_ready", lambda runner_, process, deadline: True)
+    monkeypatch.setattr(phases, "wait_first_ready", lambda *args: True)
+    monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
     return SimpleNamespace(
         RUN=tmp_path, Refused=runner.Refused, PHASE_SECONDS=300,
         prepare_phase=lambda path: ({"runId": "r", "container": "c"}, {}),
@@ -598,14 +639,45 @@ def test_a_database_error_after_the_kill_is_recorded_not_raised(
     stopped = []
     fake = restart_runner(runner, phases, monkeypatch, tmp_path, stopped)
     monkeypatch.setattr(phases, "start_realm", lambda *args, **kwargs: Killed())
+    reads = []
 
     def horizon(runner_, value):
+        reads.append(value)
+        if len(reads) == 1:  # the horizon read before the realm starts
+            return 3
         raise psycopg.OperationalError("the database went away")
 
     monkeypatch.setattr(phases, "read_horizon", horizon)
     evidence = phases.run_restart(fake, tmp_path / "environment.json", "host")
     assert evidence["exitCode"] == 1 and evidence["failureCategory"] == "OperationalError"
     assert evidence["failureReason"] is None and stopped == []
+
+
+def test_the_kill_waits_on_rows_written_after_a_horizon_read_before_the_realm_starts(
+        runner, phases, monkeypatch, tmp_path):
+    stopped, order = [], []
+    fake = restart_runner(runner, phases, monkeypatch, tmp_path, stopped)
+    live = Killed()
+
+    def horizon(runner_, value):
+        order.append("horizon")
+        return 11
+
+    def start(*args, **kwargs):
+        order.append("start")
+        return live
+
+    def first_ready(runner_, value, process, started_horizon, deadline):
+        order.append(("ready", started_horizon, process is live))
+        return False
+
+    monkeypatch.setattr(phases, "read_horizon", horizon)
+    monkeypatch.setattr(phases, "start_realm", start)
+    monkeypatch.setattr(phases, "wait_first_ready", first_ready)
+    evidence = phases.run_restart(fake, tmp_path / "environment.json", "database")
+    assert order == ["horizon", "start", ("ready", 11, True)]
+    assert evidence["exitCode"] == 1 and evidence["failureReason"] == phases.RESTART_NOT_READY
+    assert stopped == [live]
 
 
 @pytest.mark.parametrize(("ready", "code"), [(180.0, 1), (179.99, 0)])

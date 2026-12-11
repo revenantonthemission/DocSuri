@@ -767,8 +767,12 @@ def preflight(*, established: bool = False) -> dict:
 
 
 def check_ports() -> None:
+    """Every realm port free of a listener. `SO_REUSEADDR`, as the realm's own servers bind:
+    without it a connection the stopped realm closed last still holds the port in
+    TIME_WAIT for a minute, and a `setup` right after `archive-owned` was refused."""
     for port in REALM_PORTS:
         with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
 
 

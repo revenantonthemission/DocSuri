@@ -585,7 +585,7 @@ def browser_timings(run: Path):
 
 def restart_ready(phases, monkeypatch) -> None:
     """The restart phases' readiness, horizon and tree steps faked."""
-    monkeypatch.setattr(phases, "wait_first_ready", lambda runner_, process, deadline: True)
+    monkeypatch.setattr(phases, "wait_first_ready", lambda *args: True)
     monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
     monkeypatch.setattr(phases, "wait_ready_afresh",
                         lambda runner_, value, process, horizon, begun, deadline: 12.5)
@@ -621,6 +621,8 @@ def test_every_test_running_phase_fails_on_a_source_change(
     monkeypatch.setattr(phases, "previous_tag", lambda: "v2.0.0")
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".docsuri-u8" / "compatibility-v2.0.0").mkdir(parents=True)
+    for kept in tmp_path.glob(runner.EVIDENCE_PATTERN):  # compatibility needs a fresh realm
+        kept.unlink()
     refused("compatibility", phases.run_compatibility, "compatibility",
             Changing(tmp_path, runner))
     refused("build-gate", phases.run_build_gate, "build-gate",
@@ -846,6 +848,7 @@ def test_restart_readiness_fails_at_three_minutes(runner, phases, tmp_path, monk
     # the phase fails as not ready before the restart.
     stand_in = StandIn(tmp_path, runner)
     clock.now = 0.0
+    monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
     monkeypatch.setattr(phases, "start_realm", lambda runner_, path, log, *, staged: (
         setattr(clock, "now", 241.0) or Realm()))  # 209 s of 450 s remain
     with pytest.raises(runner.Refused):
@@ -1125,6 +1128,8 @@ def test_compatibility_runs_the_tags_spec_through_the_tags_own_frontend(
     assert len(started) == 1
     # A failed install is a failed prerequisite, and no realm starts.
     started.clear()
+    for kept in tmp_path.glob(runner.EVIDENCE_PATTERN):  # a fresh realm again
+        kept.unlink()
     stand_in = StandIn(tmp_path, runner, exit_code=1)
     with pytest.raises(runner.Refused):
         phases.run_compatibility(stand_in, tmp_path / "environment.json")
@@ -1132,6 +1137,30 @@ def test_compatibility_runs_the_tags_spec_through_the_tags_own_frontend(
     assert evidence["failureReason"] == (
         "the previous release's frontend could not be installed offline")
     assert started == []
+
+
+def test_compatibility_refuses_a_realm_other_phases_have_run_in(
+        runner, phases, tmp_path, monkeypatch):
+    """The tag's journeys need the state a fresh realm's fixtures leave: on the realm the
+    verification run's journeys used, J07 counted member B's jobs twice. Only the
+    operations lane's evidence, which a fresh realm holds, is allowed."""
+    monkeypatch.setattr(phases, "previous_tag", lambda: "v2.0.0")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".docsuri-u8" / "compatibility-v2.0.0").mkdir(parents=True)
+    started = []
+    monkeypatch.setattr(phases, "start_realm", lambda runner_, path, log, *, staged: (
+        started.append(log) or Realm()))
+    private(tmp_path / "browser-journeys-evidence-1.json", "{}")
+    stand_in = StandIn(tmp_path, runner)
+    with pytest.raises(runner.Refused, match="needs a realm no phase has run in"):
+        phases.run_compatibility(stand_in, tmp_path / "environment.json")
+    assert stand_in.commands == [] and started == []
+    assert "compatibility" not in stand_in.evidence
+    # The operations lane's own evidence is what a fresh realm holds.
+    (tmp_path / "browser-journeys-evidence-1.json").unlink()
+    private(tmp_path / "operations-1-evidence-1.json", "{}")
+    phases.run_compatibility(stand_in, tmp_path / "environment.json")
+    assert stand_in.evidence["compatibility"]["exitCode"] == 0 and len(started) == 1
 
 
 def test_the_performance_evidence_records_the_versions_it_ran_on(

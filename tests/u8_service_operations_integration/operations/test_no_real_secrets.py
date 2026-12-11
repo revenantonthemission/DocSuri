@@ -1072,7 +1072,7 @@ _O, _I, _C, _A = T + "operations/", T + "integration/", T + "component/", T + "a
 EXEMPT = {
     (_O + "test_drivers.py", 923, "fact:password=x"): "the refused fact name under test",
     (_I + "test_account_routes.py", 424, "password.policy"): "the refusal's message key",
-    (_O + "test_u8_tool.py", 1408, "password_encryption=scram-sha-256"):
+    (_O + "test_u8_tool.py", 1480, "password_encryption=scram-sha-256"):
         "the database setting the realm container is started with",
     (_O + "test_installer.py", 1505, "secret.json"): "the name of the holder's file under test",
     ("scripts/u8_fixtures.py", 46, "v1-password.json"):
@@ -1126,7 +1126,7 @@ EXEMPT = {
     ("scripts/u8_fixtures.py", 675, "'notionToken'"):
         "the record's field name; the token is generated per run",
     # The session answer's field the capacity burst reads its CSRF token from:
-    ("scripts/u8_phases.py", 1861, "'csrfToken'"):
+    ("scripts/u8_phases.py", 1872, "'csrfToken'"):
         "the session answer's field name; the token is the realm's own answer",
     # The re-review of build batch 9b: `diskutil info` answers a keychain test builds before
     # it places them under the `diskutil info` key (they are volume states, not the

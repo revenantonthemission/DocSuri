@@ -254,12 +254,9 @@ jobs:
         run: >-
           backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase verification-run
           --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
-      - name: The previous release's critical journeys
-        run: >-
-          backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase compatibility
-          --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
       # The VerificationRun record alone: journey identifiers, results and evidence
-      # references, never logs, dumps, keys or account material.
+      # references, never logs, dumps, keys or account material. Kept before the realm is
+      # set aside for the previous release's journeys.
       - name: Keep the VerificationRun
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -268,6 +265,32 @@ jobs:
           path: /tmp/docsuri-u8-run/verification/*.json
           retention-days: 90
           if-no-files-found: warn
+      # The previous release's journeys run on a fresh realm: on the one the verification
+      # run's journeys used, their accounts already hold that run's state (J07 counted
+      # member B's jobs twice). The used realm is set aside, never deleted.
+      - name: A fresh realm for the previous release's journeys
+        run: |
+          set -eu
+          run() {
+            backend/.venv/bin/python scripts/verify_docsuri_u8.py "$@" \
+              --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
+          }
+          run --phase archive-owned
+          run --phase setup
+          run --phase migrate
+          run --phase fixtures --corpus skip
+          # The corpus, by bounded run until it is complete, as the verification run loads it.
+          for attempt in 1 2 3 4; do
+            if run --phase fixtures --corpus only | tee /dev/stderr | grep -q '"state": "fixtures-ready"'; then
+              exit 0
+            fi
+          done
+          echo "the corpus was not complete after 4 runs" >&2
+          exit 1
+      - name: The previous release's critical journeys
+        run: >-
+          backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase compatibility
+          --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
 
 # Each job keeps its private diagnostics inside its disposable runner. This lane does not
 # promote main or deploy.
