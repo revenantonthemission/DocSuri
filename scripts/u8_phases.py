@@ -609,6 +609,11 @@ def previous_tag() -> str | None:
 OFFLINE_INSTALL_FAILED = "the previous release's frontend could not be installed offline"
 
 
+COMPATIBILITY_NOT_FRESH = ("compatibility needs a realm no phase has run in: archive-owned, "
+                           "then setup, migrate, fixtures and the corpus; this one holds "
+                           "evidence files")
+
+
 def run_compatibility(runner, path: Path) -> dict:
     """The previous v2 tag's critical journeys (its own `journeys.spec.ts`, run through
     its own frontend from a worktree at the tag, installed offline from the tag's frozen
@@ -629,12 +634,27 @@ def run_compatibility(runner, path: Path) -> dict:
                     "checkedAt": now()}
         print("compatibility skipped: no v2 tag exists yet")
         return record(runner, "compatibility", evidence)
+    # The tag's journeys expect the state a fresh realm's fixtures leave: run on the realm
+    # the verification run's own journeys used, J07 found member B's job list holding the
+    # candidate's two jobs beside its own (4, not 2; first run against v2.0.0, 2026-12-11).
+    foreign = foreign_evidence(runner)
+    if foreign:
+        raise runner.Refused(f"{COMPATIBILITY_NOT_FRESH} ({', '.join(foreign[:3])})")
     source = source_rule_start(runner)
     started = time.monotonic()
     tree = Path.home() / ".docsuri-u8" / f"compatibility-{tag}"
     if not tree.exists():
         subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", str(tree), tag],
                        check=True, capture_output=True, timeout=120)
+    # The tag's journeys act on the realm through its own harness, run by
+    # `<tag>/backend/.venv/bin/python` (helpers.ts); a fresh worktree has no environment, so
+    # every harness journey failed (J02 and J07, first run against v2.0.0 on 2026-12-10).
+    # The candidate's environment is linked there; the tag's own sources come first on
+    # PYTHONPATH, so the harness is still the tag's.
+    environment = tree / "backend" / ".venv"
+    if not environment.exists() and not environment.is_symlink():
+        environment.parent.mkdir(parents=True, exist_ok=True)
+        environment.symlink_to(ROOT / "backend" / ".venv", target_is_directory=True)
     spec = f"{E2E}/journeys.spec.ts"
     # L1-49: the spec is checked against the tag worktree's own listing, before any child.
     runner.require_test_paths((spec,), root=tree)
@@ -2523,15 +2543,32 @@ def ready_figure(begun: float) -> float | None:
     return int(elapsed * 100) / 100
 
 
-def wait_first_ready(runner, process, deadline: float) -> bool:
-    """The first ready answer before the kill, while more than the restart's wait and its
-    margin remain of the phase's deadline; a ready answer that arrives once they no longer
-    remain sends no kill."""
+def wait_first_ready(runner, value: dict, process, horizon: int, deadline: float) -> bool:
+    """The first ready answer before the kill given while every required capability is
+    observed afresh, by rows this realm's own processes wrote at or after `horizon` (read
+    before it started), while more than the restart's wait and its margin remain of the
+    phase's deadline; a ready answer that arrives once they no longer remain sends no kill.
+
+    The ready answer alone is not enough: readiness reads each capability's newest row,
+    and the realm a phase before wrote rows seconds old, so the host answered ready while
+    this realm's workers and scheduler were still composing. A database killed then
+    failed their start (`start.refused`, `start-failed`), and they exit for launchd to
+    relaunch, which the served realm's script does not do: no producer came back and the
+    readiness window passed. A row of this realm's own is written only once its workers
+    run their producers, after their start has finished."""
+    import psycopg
+
+    from backend.u8_registry import REQUIRED
+
     while deadline - time.monotonic() > RESTART_READY_SECONDS + RESTART_MARGIN_SECONDS:
         if process.poll() is not None:
             raise runner.Refused("the served realm exited before it was ready")
         hold_tree(runner, process, deadline)
-        if local_ready():
+        try:
+            fresh = observed_afresh(runner, value, horizon)
+        except psycopg.Error:
+            fresh = set()
+        if not REQUIRED - fresh and local_ready():
             return deadline - time.monotonic() > RESTART_READY_SECONDS + RESTART_MARGIN_SECONDS
         time.sleep(POLL_SECONDS)
     return False
@@ -2675,9 +2712,11 @@ def run_restart(runner, path: Path, kind: str) -> dict:
     state: dict = {"process": None}
     LAST_POLL.clear()
     try:
+        # Rows at or after this horizon are this realm's own (`wait_first_ready`).
+        started_horizon = read_horizon(runner, value)
         state["process"] = start_realm(runner, path, log, staged=False)
         evidence["realmLog"] = log.name
-        if not wait_first_ready(runner, state["process"], deadline):
+        if not wait_first_ready(runner, value, state["process"], started_horizon, deadline):
             evidence.update(exitCode=1, failureReason=RESTART_NOT_READY)
         elif kind == "host":
             restart_host(runner, path, value, state, deadline, evidence)
