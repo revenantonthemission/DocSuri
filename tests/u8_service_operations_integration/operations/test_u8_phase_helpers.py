@@ -585,7 +585,7 @@ def browser_timings(run: Path):
 
 def restart_ready(phases, monkeypatch) -> None:
     """The restart phases' readiness, horizon and tree steps faked."""
-    monkeypatch.setattr(phases, "wait_first_ready", lambda runner_, process, deadline: True)
+    monkeypatch.setattr(phases, "wait_first_ready", lambda *args: True)
     monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
     monkeypatch.setattr(phases, "wait_ready_afresh",
                         lambda runner_, value, process, horizon, begun, deadline: 12.5)
@@ -846,6 +846,7 @@ def test_restart_readiness_fails_at_three_minutes(runner, phases, tmp_path, monk
     # the phase fails as not ready before the restart.
     stand_in = StandIn(tmp_path, runner)
     clock.now = 0.0
+    monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
     monkeypatch.setattr(phases, "start_realm", lambda runner_, path, log, *, staged: (
         setattr(clock, "now", 241.0) or Realm()))  # 209 s of 450 s remain
     with pytest.raises(runner.Refused):
