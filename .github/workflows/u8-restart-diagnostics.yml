@@ -23,8 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        corpus: [skip, full]
-        shard: [1, 2]
+        corpus: [skip]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Room on the runner's disk
         run: |
@@ -85,7 +85,7 @@ jobs:
       - name: Restart phases, repeated
         run: |
           failed=0
-          for round in $(seq 1 10); do
+          for round in $(seq 1 15); do
             echo "::group::round $round"
             backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase restart-host \
               --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE" || true
@@ -95,4 +95,4 @@ jobs:
             fi
             echo "::endgroup::"
           done
-          echo "restart-database failed $failed of 10"
+          echo "restart-database failed $failed of 15"
