@@ -1072,7 +1072,7 @@ _O, _I, _C, _A = T + "operations/", T + "integration/", T + "component/", T + "a
 EXEMPT = {
     (_O + "test_drivers.py", 923, "fact:password=x"): "the refused fact name under test",
     (_I + "test_account_routes.py", 424, "password.policy"): "the refusal's message key",
-    (_O + "test_u8_tool.py", 1408, "password_encryption=scram-sha-256"):
+    (_O + "test_u8_tool.py", 1480, "password_encryption=scram-sha-256"):
         "the database setting the realm container is started with",
     (_O + "test_installer.py", 1505, "secret.json"): "the name of the holder's file under test",
     ("scripts/u8_fixtures.py", 46, "v1-password.json"):
