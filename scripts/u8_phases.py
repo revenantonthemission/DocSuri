@@ -2654,6 +2654,54 @@ def restart_database(runner, value: dict, state: dict, deadline: float,
                           timeout=bounded(runner, deadline - RESTART_STOP_SECONDS, 30,
                                           RESTART_MARGIN_REFUSED))
     evidence["crashRecovery"] = CRASH_RECOVERY in (logs.stdout or "") + (logs.stderr or "")
+    if evidence.get("readySeconds") is None and os.environ.get("DOCSURI_U8_RESTART_DIAGNOSE"):
+        diagnose(runner, value, state["process"])
+
+
+def diagnose(runner, value: dict, process) -> None:
+    """TEMPORARY (diagnostics branch only): the realm's thread stacks, its log tails and
+    the database's sessions, printed to stderr while the realm still runs."""
+    import sys
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    spy = os.environ.get("DOCSURI_U8_PY_SPY", "py-spy")
+    pids = subprocess.run(["pgrep", "-g", str(process.pid)], capture_output=True,
+                          text=True, check=False).stdout.split()
+    for pid in pids:
+        try:
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ")
+        except OSError:
+            continue
+        say(f"===== pid {pid}: {command.decode(errors='replace')[:200]}")
+        if b"python" not in command:
+            continue
+        dump = subprocess.run(["sudo", "-n", spy, "dump", "--pid", pid], capture_output=True,
+                              text=True, timeout=60, check=False)
+        say(dump.stdout + dump.stderr)
+    for name in sorted((runner.RUN / "logs").glob("*.log")):
+        lines = name.read_text(errors="replace").splitlines()
+        say(f"===== {name.name} (last 120 of {len(lines)})")
+        say("\n".join(lines[-120:]))
+    try:
+        with runner.connect_admin(value) as conn:
+            rows = conn.execute(
+                "SELECT pid, application_name, usename, state, wait_event_type, wait_event,"
+                " (now()-state_change)::text, (now()-xact_start)::text, left(query, 100)"
+                " FROM pg_stat_activity WHERE datname = current_database()"
+                " ORDER BY application_name").fetchall()
+            say("===== pg_stat_activity")
+            for row in rows:
+                say(" | ".join(str(item) for item in row))
+            counts = conn.execute(
+                "SELECT capability, count(*), max(observed_at)::text, max(xmin::text::bigint)"
+                " FROM operations.observation_record GROUP BY capability ORDER BY 1").fetchall()
+            say("===== observation_record")
+            for row in counts:
+                say(" | ".join(str(item) for item in row))
+    except Exception as error:  # noqa: BLE001 - diagnostics only
+        say(f"===== database read failed: {type(error).__name__}: {error}")
 
 
 def run_restart(runner, path: Path, kind: str) -> dict:

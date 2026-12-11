@@ -1,0 +1,98 @@
+name: U8 restart diagnostics (temporary)
+
+# TEMPORARY: repeats the restart phases on the composed realm and, when
+# restart-database's readiness window passes, prints the realm's thread stacks, log
+# tails and database sessions. Lives only on its diagnostics branch.
+on:
+  push:
+    branches: [claude/project-thread-e3mqlg]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOCSURI_U8_ENVIRONMENT_FILE: /tmp/docsuri-u8-run/environment.json
+  DOCSURI_U8_RESTART_DIAGNOSE: '1'
+
+jobs:
+  restarts:
+    name: restarts (${{ matrix.corpus }}, ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus: [skip, full]
+        shard: [1, 2]
+    steps:
+      - name: Room on the runner's disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.0'
+      - run: corepack enable
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.9.0'
+      - name: Private temporary folder
+        run: |
+          sudo install -d -m 755 -o root -g root /r1-private
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /r1-private/tmp
+          echo "TMPDIR=/r1-private/tmp" >> "$GITHUB_ENV"
+      - name: Frozen dependencies
+        run: |
+          uv sync --project backend --frozen --python 3.13.7
+          corepack pnpm@9.15.9 --dir frontend install --frozen-lockfile --ignore-scripts
+      - name: py-spy
+        run: |
+          uv tool install py-spy==0.4.1
+          echo "DOCSURI_U8_PY_SPY=$(command -v py-spy || echo "$HOME/.local/bin/py-spy")" >> "$GITHUB_ENV"
+          docker version --format 'docker server {{.Server.Version}}'
+          ps -eo args | grep -c '[d]ocker-proxy' || true
+      - name: Pinned database base image
+        run: >-
+          docker pull "$(backend/.venv/bin/python -c "import sys; sys.path[:0] = ['ops/src'];
+          from docsuri_ops.arrangement import runtimes as r; print(r.POSTGRES_BASE_IMAGE)")"
+      - name: Create the composed realm
+        run: >-
+          backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase setup
+          --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
+      - name: Apply the composed chain
+        run: >-
+          backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase migrate
+          --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
+      - name: Fixtures, before the corpus
+        run: >-
+          backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase fixtures --corpus skip
+          --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"
+      - name: The corpus
+        if: matrix.corpus == 'full'
+        run: |
+          for run in 1 2 3; do
+            backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase fixtures --corpus only \
+              --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE" || true
+          done
+      - name: The workspace build
+        run: backend/.venv/bin/python scripts/u8_build_workspace.py
+      - name: Restart phases, repeated
+        run: |
+          failed=0
+          for round in $(seq 1 10); do
+            echo "::group::round $round"
+            backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase restart-host \
+              --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE" || true
+            if ! backend/.venv/bin/python scripts/verify_docsuri_u8.py --phase restart-database \
+              --profile synthetic-local --environment-file "$DOCSURI_U8_ENVIRONMENT_FILE"; then
+              failed=$((failed + 1))
+            fi
+            echo "::endgroup::"
+          done
+          echo "restart-database failed $failed of 10"
