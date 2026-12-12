@@ -592,11 +592,29 @@ LATER_JOBS = ("org.docsuri.v2.host", "org.docsuri.v2.workers", "org.docsuri.v2.s
               "org.docsuri.v2.maintenance", "org.docsuri.v2.standing", "org.docsuri.v2.logrotate")
 
 
+# v2's three roles, which `v2-stopped-in-person` stops through service control.
+KEPT_STOPPED = ("org.docsuri.v2.host", "org.docsuri.v2.workers", "org.docsuri.v2.scheduler")
+
+
+def kept_stopped(ctx: InstallContext, label: str) -> bool:
+    """A role `v2-stopped-in-person` stopped: the item is confirmed and the role's stop
+    record covers it (`fixed.read_stop_record`: root-owned, in its form, within its
+    bound). A stop disables and unloads the job, so such a role is neither loaded again
+    nor counted as missing until `cutover begin` or the soak starts it."""
+    from docsuri_ops.u8_platform.fixed import read_stop_record, stop_record_path
+
+    if label not in KEPT_STOPPED or not ctx.checklist.is_done("v2-stopped-in-person"):
+        return False
+    record = read_stop_record(stop_record_path(ctx.paths, label), owner_uid=ctx.root_uid,
+                              now=ctx.clock())
+    return record is not None and record.get("label") == label
+
+
 class FilterVolumeJobsPhase:
     name = "filter-volume-and-jobs"
 
     def _bootstrap(self, ctx: InstallContext, label: str) -> Change | None:
-        if ctx.tools.job_state(label) is not None:
+        if ctx.tools.job_state(label) is not None or kept_stopped(ctx, label):
             return None
         definition = ctx.paths.launch_daemons / f"{label}.plist"
         return Change(self.name, "job", label, "absent -> loaded",
@@ -651,7 +669,7 @@ class FilterVolumeJobsPhase:
         if volume.get("locked"):
             raise PhaseFailed("backup-volume-locked")
         for label in ("org.docsuri.v2.pf", "org.docsuri.v2.backup-unlock", *LATER_JOBS):
-            if ctx.tools.job_state(label) is None:
+            if ctx.tools.job_state(label) is None and not kept_stopped(ctx, label):
                 raise PhaseFailed(f"job-not-loaded:{label}")
 
 

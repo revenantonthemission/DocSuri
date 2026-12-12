@@ -3508,3 +3508,47 @@ def test_wait_until_answers_whether_it_became_ready():
     times = iter(range(0, 1000))
     assert not runtime_installer.wait_until(lambda: False, seconds=3, sleep=lambda _: None,
                                     clock=lambda: next(times))
+
+
+def test_roles_stopped_in_person_stay_stopped_and_pass_the_phase(tmp_path, monkeypatch):
+    """`v2-stopped-in-person` stops v2's three roles the way service control does: each
+    disabled and unloaded, with its root-owned stop record. The phase's own check then
+    counts those roles as stopped, not missing, and the next apply loads none of them
+    again; a role unloaded without its record still fails the check."""
+    import datetime as dt
+    import uuid
+
+    from docsuri_ops.arrangement.installer import KEPT_STOPPED, FilterVolumeJobsPhase
+    from docsuri_ops.u8_platform.fixed import stop_record_path
+
+    stage = af.install_stage(tmp_path, monkeypatch)
+    stage.ctx.root_uid = os.getuid()
+    asked = stage.ctx.checklist.ask
+
+    def stop_in_person(item, instruction):
+        if item == "v2-stopped-in-person":
+            now = stage.ctx.clock()
+            for label in KEPT_STOPPED:
+                stage.tools.bootout(f"system/{label}")
+                path = stop_record_path(stage.ctx.paths, label)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({
+                    "label": label, "receiptId": str(uuid.uuid4()),
+                    "stoppedAt": now.isoformat(),
+                    "expiresAt": (now + dt.timedelta(days=14)).isoformat()}))
+                path.chmod(0o644)
+        return asked(item, instruction)
+
+    stage.ctx.checklist.ask = stop_in_person
+    outcome = Installer(stage.ctx).apply()
+    assert outcome.failed is None, outcome.as_dict()
+    assert not set(KEPT_STOPPED) & stage.tools.jobs
+    phase = FilterVolumeJobsPhase()
+    assert not [change for change in phase.changes(stage.ctx)
+                if change.action == "job" and change.target in KEPT_STOPPED]
+    again = Installer(stage.ctx).apply()
+    assert again.failed is None, again.as_dict()
+    assert not set(KEPT_STOPPED) & stage.tools.jobs
+    stop_record_path(stage.ctx.paths, KEPT_STOPPED[0]).unlink()
+    with pytest.raises(PhaseFailed, match=f"job-not-loaded:{KEPT_STOPPED[0]}"):
+        phase.verify(stage.ctx)
