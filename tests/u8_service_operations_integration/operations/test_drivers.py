@@ -1265,3 +1265,31 @@ def test_the_realm_stand_ins_demand_scram_as_production_does(realm_driver, realm
     assert SUPERUSER_RESTORE == (migration_realm.__name__, "RealmDatabases.restore_import")
     assert '"-U", "postgres"' in exempt and "require_auth" not in exempt
     assert "host=" not in exempt and "-h" not in exempt.split()
+
+
+def test_each_profile_field_reaches_the_program_by_a_word_its_sudo_rule_names():
+    """The cutover tool names profile fields (`rehearsalDatabase`); the program and its
+    sudo rule take words (`rehearsal-database`). A field passed through as the word is
+    refused by sudo before the program runs, with no JSON answer (2026-12-13, Mac mini)."""
+    from docsuri_ops.arrangement.render import PROGRAM_WORDS
+    from docsuri_ops.u8_platform.fixed import PROFILE_WORDS
+
+    sudo = FakeSudo()
+    driver = ArrangementDriver(ARRANGEMENT, run=sudo, release=released)
+
+    def answer(call_argv, **options):
+        sudo.calls.append(list(call_argv))
+        return subprocess.CompletedProcess(call_argv, 0, stdout=b'{"ok": true}\n', stderr=b"")
+
+    driver._run = answer
+    for word, field in PROFILE_WORDS.items():
+        sudo.calls.clear()
+        assert driver.effect("profile-change", {"field": field, "value": None},
+                             context=CONTEXT) == [f"profile/{field}"]
+        assert sudo.calls[0][-1] == word, field
+        assert word in PROGRAM_WORDS["docsuri-profile"], word
+    sudo.calls.clear()
+    with pytest.raises(DriverRefused, match="field-refused"):
+        driver.effect("profile-change", {"field": "rehearsal-database", "value": None},
+                      context=CONTEXT)
+    assert sudo.calls == []
