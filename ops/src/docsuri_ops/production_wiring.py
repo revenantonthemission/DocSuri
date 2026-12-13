@@ -1392,17 +1392,17 @@ def latest_isolation(folder: Path) -> dict | None:
         return None
 
 
-def keychain_release(login: str) -> bytearray:
-    """As root (the release command), one operator login straight from the System
-    keychain, as `docsuri-credential-release` reads it (D5)."""
-    from docsuri_ops.u8_platform.fixed import SECURITY, SYSTEM_KEYCHAIN
+def login_release(login: str) -> bytearray:
+    """As root (the release command), one operator login straight from its root-only file
+    in `control/`, as `docsuri-credential-release` reads it (D5)."""
+    from docsuri_ops.arrangement import keychain
 
-    completed = subprocess.run([SECURITY, "find-generic-password", "-s", f"docsuri-v2-{login}",
-                                "-w", SYSTEM_KEYCHAIN], capture_output=True, timeout=60,
-                               check=False)
-    if completed.returncode != 0:
+    if login not in keychain.LOGIN_ITEMS:
         raise WiringRefused("credential-unavailable")
-    return bytearray(completed.stdout.rstrip(b"\n"))
+    try:
+        return keychain.read_login(ArrangementPaths(), login, owner_uid=0)
+    except OSError:
+        raise WiringRefused("credential-unavailable") from None
 
 
 PUBLIC_AUTHORITY = "docsuri.rvnnt.dev"
@@ -1540,7 +1540,7 @@ def release_platform(*, paths: ArrangementPaths | None = None):
     actor = in_person_actor(paths, os.environ)
     tools = MacTools()
     ledger = LedgerClient(via="in-person", paths=paths)
-    operator = production_operator(ledger, paths=paths, release=keychain_release,
+    operator = production_operator(ledger, paths=paths, release=login_release,
                                    actor=actor)
     clone, sync = staging_parts(paths, tools)
 
@@ -1556,7 +1556,7 @@ def release_platform(*, paths: ArrangementPaths | None = None):
                                    argv[-1]], **options)
 
         try:
-            return invoke("migrate", {}, login="operator", release=keychain_release,
+            return invoke("migrate", {}, login="operator", release=login_release,
                           run=run)["result"]
         except Exception as error:  # noqa: BLE001 - reported as the failed owner's migration
             return {"failed": {"reason": str(error)}}
@@ -1579,10 +1579,10 @@ def release_platform(*, paths: ArrangementPaths | None = None):
     # The release command runs as root, which the backup agent refuses: its backup after
     # writes stop and its ledger copy go through your login's own in-person grant (your
     # decision of 2026-10-26, "Through your login"), one password prompt each.
-    driver = arrangement_driver(paths, "operator", release=keychain_release,
+    driver = arrangement_driver(paths, "operator", release=login_release,
                                 through=operator_name)
     procedures = production_procedures(ledger, operator, role="operator", paths=paths,
-                                       release=keychain_release, driver=driver).procedures
+                                       release=login_release, driver=driver).procedures
     backup = release_backup(procedures, lambda: ledger_profile_state(ledger)["mode"])
 
     return ReleasePlatform(

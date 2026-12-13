@@ -34,7 +34,7 @@ RUN_ID = "docsuri-v2-" + "a" * 16
 RULES = "pass in quick on lo0 proto tcp to 127.0.0.1 port 18200 user _docsuri_v2\n"
 VOLUME_ID = "0A1B2C3D-0000-4000-8000-000000000001"
 MUTATING = ("create_account", "chown", "fchown", "chmod", "clone", "bootstrap", "bootout",
-            "restart", "exclude", "keychain_add", "run")
+            "restart", "exclude", "keychain_add", "keychain_delete", "run")
 
 
 def identity(info: os.stat_result) -> tuple:
@@ -274,6 +274,10 @@ class FakeTools:
         # The secret stays only in `self.keychain`, never in a call record (Step 75(a)).
         self._record("keychain_add", service, account, dict(options))
         self.keychain[service] = secret
+
+    def keychain_delete(self, service, **_):
+        self._record("keychain_delete", service)
+        self.keychain.pop(service, None)
 
     def keychain_has(self, service, **_):
         return service in self.keychain

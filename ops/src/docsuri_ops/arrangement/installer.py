@@ -30,6 +30,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -187,12 +188,52 @@ def holders(ctx: InstallContext) -> dict[str, bool]:
         "owners": (paths.profile / "owner-credentials.json").exists(),
         "scheduler": paths.scheduler_credentials.exists(),
         "backupAgent": (paths.backup_agent / "v2-login").exists(),
-        "operator": keychain.present(tools, "operator"),
-        "restore": keychain.present(tools, "restore"),
-        "platformOperator": keychain.present(tools, "platform"),
+        # A login still in the System keychain (an install before v2.0.4) is present: its
+        # role keeps that password, which `move_legacy_logins` carries into the file.
+        "operator": keychain.present(paths, "operator") or keychain.legacy(tools, "operator"),
+        "restore": keychain.present(paths, "restore") or keychain.legacy(tools, "restore"),
+        "platformOperator": keychain.present(paths, "platform")
+        or keychain.legacy(tools, "platform"),
         "provisioner": (paths.control / "platform-provisioner.json").exists(),
         "reader": (paths.profile / "platform-reader.json").exists(),
     }
+
+
+def move_legacy_logins(ctx: InstallContext) -> None:
+    """Each login still in the System keychain written, with the same password, into its
+    root-only file (unless the file is already there), read back from the file and
+    compared, and only then its keychain item removed. A file that does not read back
+    the same fails the phase with the item kept."""
+    import hmac
+
+    moved = 0
+    for login, item in keychain.LOGIN_ITEMS.items():
+        if not ctx.tools.keychain_has(item):
+            continue
+        held = ctx.tools.keychain_read(item)
+        try:
+            if not keychain.present(ctx.paths, login):
+                keychain.store_login(ctx.paths, login, bytes(held), root_uid=ctx.root_uid,
+                                     tools=ctx.tools)
+            # Read back as the installer's own account (root), and owned by root as the
+            # tools see it, before the item it replaces goes.
+            if ctx.tools.owner(keychain.login_path(ctx.paths, login)) != ctx.root_uid:
+                raise PhaseFailed(f"login-file-refused:{login}")
+            try:
+                kept = keychain.read_login(ctx.paths, login, owner_uid=os.geteuid())
+            except OSError:
+                raise PhaseFailed(f"login-file-refused:{login}") from None
+            try:
+                same = hmac.compare_digest(bytes(kept), bytes(held))
+            finally:
+                kept[:] = b"\0" * len(kept)
+        finally:
+            held[:] = b"\0" * len(held)
+        if not same:
+            raise PhaseFailed(f"login-file-differs:{login}")
+        ctx.tools.keychain_delete(item)
+        moved += 1
+    ctx.log.write("folders-and-database", "legacy-keychain-logins", "done", count=moved)
 
 
 def install_database(ctx: InstallContext) -> dict:
@@ -237,7 +278,8 @@ def install_database(ctx: InstallContext) -> dict:
                        ("platformOperator", "platform")):
         value = passwords["platform"]["operator"] if key == "platformOperator" else passwords[key]
         if value is not None:
-            keychain.store_login(ctx.tools, login, value.encode())
+            keychain.store_login(ctx.paths, login, value.encode(), root_uid=ctx.root_uid,
+                                 tools=ctx.tools)
             written.append(key)
     if not present["provisioner"]:
         keychain.write_secret_file(ctx.paths.control / "platform-provisioner.json",
@@ -484,6 +526,15 @@ class FoldersDatabasePhase:
                 "missing " + (",".join(missing) or "databases") + " -> roles, databases and "
                 "each secret in its holder",
                 lambda: self._database(ctx)))
+        legacy = keychain.legacy_items(ctx.tools)
+        if legacy:
+            # An install before v2.0.4 kept the operator tool's logins in the System
+            # keychain, readable by any account through `/usr/bin/security`. Each moves,
+            # with the same password (its role keeps it), into its root-only file, and its
+            # item is removed once the file reads back the same.
+            found.append(Change(self.name, "legacy-keychain-logins", ", ".join(legacy),
+                                "System keychain -> root-only file in control/",
+                                lambda: move_legacy_logins(ctx)))
         drifted = store_login_drift(ctx)
         if drifted:
             # An existing install whose store logins are unbound, or whose reader login
@@ -574,6 +625,8 @@ class FoldersDatabasePhase:
         missing = [key for key, present in holders(ctx).items() if not present]
         if missing:
             raise PhaseFailed(f"secret-holder-missing:{missing[0]}")
+        if keychain.legacy_items(ctx.tools):
+            raise PhaseFailed("legacy-keychain-login-left")
         for path in (ctx.paths.profile / "environment.json", ctx.paths.healthchecks,
                      ctx.paths.control / "platform-authorities.json"):
             if not path.exists():
@@ -1095,18 +1148,27 @@ def installer_migrate(ctx: InstallContext) -> dict:
     with the operator tool's login read as root from the System keychain (D5)."""
     from docsuri_ops.production_tool import Refused as ToolRefused
     from docsuri_ops.production_tool import invoke
-    from docsuri_ops.production_wiring import keychain_release
+    from docsuri_ops.production_wiring import login_release
 
     program = str(ctx.paths.release_bin / "docsuri-production-tool")
     try:
-        return invoke("migrate", {}, login="operator", release=keychain_release,
+        return invoke("migrate", {}, login="operator", release=login_release,
                       program=program)["result"]
     except ToolRefused as refused:
         return {"failed": {"reason": refused.reason}}
 
 
 class ServiceControlFailed(Exception):
-    """The operator tool's service control did not settle as applied."""
+    """The operator tool's service control did not settle as applied; `reason` is the
+    tool's own refusal reason when it answered one (a fixed key), else None."""
+
+    def __init__(self, action: str, reason: str | None = None):
+        super().__init__(action)
+        self.action = action
+        self.reason = reason if reason and _REASON.fullmatch(reason) else None
+
+
+_REASON = re.compile(r"[a-z0-9][a-z0-9:._-]{0,79}")
 
 
 # One in-person service control asks for your password three times, each through
@@ -1127,6 +1189,31 @@ PROMPT_SECONDS = 180
 SERVICE_CONTROL_SECONDS = PASSWORD_PROMPTS * PROMPT_SECONDS + 120
 
 
+def _login_of(ctx: InstallContext) -> tuple[int, int, str | None]:
+    """Your login account's uid, primary group and home folder (the installation's
+    `operatorUid`; the group and home from the account database when it names it)."""
+    import pwd
+
+    uid = int(getattr(ctx, "operator_uid", None) or 0)
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError:
+        return uid, uid, None
+    if account.pw_name != ctx.operator:
+        return uid, account.pw_gid, None
+    return uid, account.pw_gid, account.pw_dir
+
+
+def _login_environment(name: str, home: str | None) -> dict[str, str]:
+    """A login's own small environment for the operator tool: no variable of root's or of
+    the installer's own sudo (`SUDO_*`) reaches it."""
+    environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "USER": name, "LOGNAME": name,
+                   "LANG": "en_US.UTF-8"}
+    if home:
+        environment["HOME"] = home
+    return environment
+
+
 def operator_service(ctx: InstallContext) -> Callable[[str, str], dict]:
     """The operator tool's in-person service control (the person's decision of
     2026-10-25, "Add an in-person stop command"), run as your login account from the
@@ -1138,17 +1225,28 @@ def operator_service(ctx: InstallContext) -> Callable[[str, str], dict]:
     (`u8_protocols.reconcile_unresolved`)."""
 
     def control(action: str, label: str) -> dict:
-        argv = ["/usr/bin/sudo", "-u", ctx.operator, str(ctx.paths.release / ".venv/bin/python"),
-                "-I", "-m", "docsuri_ops.u8_platform", "service", action, label,
-                "--production"]
+        # Run as your account directly (root drops to it), never through a second sudo:
+        # launched as `sudo -u <you>` from root, the tool's own `sudo -k` prompts could not
+        # take your password, and its login's release answered `credential-not-released`
+        # (the Mac mini, 2026-12-13), while the same command typed by you succeeded.
+        argv = [str(ctx.paths.release / ".venv/bin/python"), "-I", "-m",
+                "docsuri_ops.u8_platform", "service", action, label, "--production"]
+        uid, gid, home = _login_of(ctx)
+        if uid == 0:
+            raise ServiceControlFailed(action, "operator-account-unset")
         try:
-            answer = json.loads(ctx.tools.run(argv, input=b"{}",
-                                              seconds=SERVICE_CONTROL_SECONDS)
-                                .decode().splitlines()[-1])
+            output = ctx.tools.run(argv, input=b"{}", user=uid, group=gid,
+                                   env=_login_environment(ctx.operator, home),
+                                   cwd=Path(home) if home else None,
+                                   seconds=SERVICE_CONTROL_SECONDS, ok_codes=(0, 1))
+            answer = json.loads(output.decode().splitlines()[-1])
         except Exception as error:  # noqa: BLE001 - any failure is the control's failure
             raise ServiceControlFailed(action) from error
-        if not answer.get("ok"):
-            raise ServiceControlFailed(action)
+        if not isinstance(answer, dict) or not answer.get("ok"):
+            error = answer.get("error") if isinstance(answer, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            reason = answer.get("reason") if isinstance(answer, dict) else None
+            raise ServiceControlFailed(action, str(reason or code or "").lower() or None)
         return answer["result"]
 
     return control
@@ -1187,8 +1285,10 @@ def installer_control_key_start(ctx: InstallContext, *, run=None, service=None) 
                         program=str(ctx.paths.release_bin / "docsuri-production-tool"))["result"]
     except ToolRefused as refused:
         result = {"failed": {"reason": refused.reason}}
-    except ServiceControlFailed:
-        result = {"failed": {"reason": "service-control-failed"}}
+    except ServiceControlFailed as failed:
+        # The tool's own reason, when it answered one, so the next look needs no rerun.
+        result = {"failed": {"reason": "service-control-failed" + (
+            f":{failed.reason}" if failed.reason else "")}}
     finally:
         for label in stopped:
             try:

@@ -12,7 +12,8 @@ and runs for real only at the installation:
   -n` as your login account), and so is any in-person command for the scheduler;
 - **standing grants:** the scheduler runs its unattended set without a password;
 - **NFR1.5:** the service account may run nothing through sudo;
-- **D5:** your login account cannot read the operator tool's keychain item;
+- **D5:** your login account cannot read the operator tool's login (its root-only file, or
+  a System keychain item an install before v2.0.4 left);
 - **NFR3.3:** a TCP login as the superuser fails;
 - **NFR3.3, "through libpq 16 or later" (L4-5 (A)):** the pinned runtime's `pg_dump`,
   `pg_restore` and `psql` each report the pinned version and load the runtime's own
@@ -31,28 +32,33 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
-from . import render, timemachine
+from . import keychain, render, timemachine
 from .macos import SECURITY, SYSTEM_KEYCHAIN, ToolFailed
 from .runtimes import POSTGRESQL_VERSION
 
 SUDO = "/usr/bin/sudo"
+CAT = "/bin/cat"
 # The runtime's client programs that open connections to v2's instance: the backup
 # agent's and the production tool's dumps and restores, and the installer's own `psql`.
 RUNTIME_CLIENTS = ("pg_dump", "pg_restore", "psql")
 
 
 def _refused(tools, argv: list[str]) -> bool:
-    """The command must fail (a nonzero exit is the expected answer)."""
+    """The command must fail (a nonzero exit is the expected answer). Its standard input
+    is empty, never the installer's terminal (see `_allowed`)."""
     try:
-        tools.run(argv, seconds=30)
+        tools.run(argv, input=b"", seconds=30)
     except ToolFailed:
         return True
     return False
 
 
 def _allowed(tools, argv: list[str]) -> bool:
+    """The command must succeed. Its standard input is empty: the backup agent's `status`
+    reads a JSON document to its end, and with the installer's terminal as its input it
+    waited out the bound, so the check failed on the Mac mini (2026-12-13)."""
     try:
-        tools.run(argv, seconds=60)
+        tools.run(argv, input=b"", seconds=60)
     except ToolFailed:
         return False
     return True
@@ -63,7 +69,7 @@ def _client_is_pinned(tools, runtime: Path, name: str) -> bool:
     loads is the runtime's own: an absolute path under the runtime's folder. A libpq
     named through `@rpath` or another folder, or none at all, does not pass."""
     program = runtime / "bin" / name
-    reported = tools.run([str(program), "--version"], seconds=30).decode().strip()
+    reported = tools.run([str(program), "--version"], input=b"", seconds=30).decode().strip()
     if reported != f"{name} (PostgreSQL) {POSTGRESQL_VERSION}":
         return False
     libraries = tools.libraries(program) or []
@@ -105,9 +111,14 @@ def checks(ctx) -> list[tuple[str, Callable[[], bool]]]:
                     accounts.backup.name, agent, "status"])),
         ("service-account-runs-nothing", lambda: _refused(
             tools, [SUDO, "-u", accounts.service.name, SUDO, "-n", agent, "status"])),
+        # Your login reads neither the operator login's root-only file nor a System
+        # keychain item of that name (where an install before v2.0.4 kept it, readable by
+        # any account through `/usr/bin/security`).
         ("login-cannot-read-operator-login", lambda: _refused(
+            tools, [SUDO, "-u", ctx.operator, CAT, str(keychain.login_path(paths, "operator"))])
+         and _refused(
             tools, [SUDO, "-u", ctx.operator, SECURITY, "find-generic-password", "-s",
-                    "docsuri-v2-operator", "-w", SYSTEM_KEYCHAIN])),
+                    keychain.LOGIN_ITEMS["operator"], "-w", SYSTEM_KEYCHAIN])),
         ("superuser-tcp-login-refused", lambda: _refused(
             tools, [psql, "-w", "-X", "-h", "127.0.0.1", "-p", "15432", "-U", render.SUPERUSER,
                     "-d", "postgres", "-c", "SELECT 1"])),
