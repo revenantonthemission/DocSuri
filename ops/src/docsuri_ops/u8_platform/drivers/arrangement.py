@@ -443,7 +443,14 @@ class ArrangementDriver:
         return [f"isolation/{result.get('evidence', 'recorded')}"]
 
     def _profile_change(self, inputs, context):
-        self._invoke(SERVICE, "docsuri-profile", inputs["field"],
+        # The program and its sudo rule take a word (`rehearsal-database`), never the
+        # profile's field name (`rehearsalDatabase`): sudo refuses any other word.
+        from ..fixed import PROFILE_WORDS
+
+        words = {field: word for word, field in PROFILE_WORDS.items()}
+        if inputs["field"] not in words:
+            raise DriverRefused("field-refused")
+        self._invoke(SERVICE, "docsuri-profile", words[inputs["field"]],
                      {"value": inputs["value"], "receiptId": context["operationId"]},
                      via="in-person")
         return [f"profile/{inputs['field']}"]
