@@ -290,10 +290,18 @@ def credential_release(login: str, document: dict, context: FixedContext) -> Rel
         raise Refused("in-person-actor-refused") from None
     if actor != installed_operator(context.paths, owner_uid=context.owner_uid):
         raise Refused("not-the-installed-operator")
-    secret = _tool(context, [SECURITY, "find-generic-password", "-s", f"docsuri-v2-{login}",
-                             "-w", SYSTEM_KEYCHAIN], capture=True)
-    if not secret or len(secret) > 257:
-        raise Refused("credential-unavailable")
+    # The login's root-only file in `control/` (v2.0.4; before it, a System keychain item,
+    # which any account could read through `/usr/bin/security`).
+    from docsuri_ops.arrangement import keychain
+
+    try:
+        held = keychain.read_login(context.paths, login, owner_uid=context.owner_uid)
+    except (OSError, KeyError):
+        raise Refused("credential-unavailable") from None
+    try:
+        secret = bytes(held) + b"\n"
+    finally:
+        held[:] = b"\0" * len(held)
     return Released(secret, actor)
 
 

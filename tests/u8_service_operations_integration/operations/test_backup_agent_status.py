@@ -98,6 +98,27 @@ def test_a_mismatched_volume_identity_and_an_unencrypted_volume_fail_closed(rig)
     assert {"backup-volume-unencrypted", "backup-volume-unwritable"} <= set(status["findings"])
 
 
+def test_encryption_is_asked_of_the_volumes_mount_point_never_its_archives_folder(rig):
+    """v2.0.4 (the Mac mini, 2026-12-13): `diskutil info` names no disk for a folder
+    inside a volume, so asked of `archives/` an encrypted volume read as unencrypted and
+    the status found it `backup-volume-unwritable`. The status and the archive write both
+    ask the mount point, as a volume that answers only for its mount point shows."""
+    asked: list[Path] = []
+
+    class MountPointOnly(StandinVolume):
+        def encrypted(self, mount):
+            asked.append(Path(mount))
+            return Path(mount) == rig.config.mount
+
+    rig.context.volume = MountPointOnly(af.IDENTITY)
+    status = status_of(rig, volume=rig.context.volume)
+    assert status["available"] and status["findings"] == [], status
+    assert asked and set(asked) == {rig.config.mount}
+    asked.clear()
+    af.backed_up(rig)
+    assert asked and set(asked) == {rig.config.mount}
+
+
 def test_low_space_stops_writing_and_deletion_still_runs(tmp_path, clock):
     rig = af.build(tmp_path, clock, free=1 * af.GIB)
     status = status_of(rig)

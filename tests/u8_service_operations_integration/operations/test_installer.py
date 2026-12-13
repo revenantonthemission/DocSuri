@@ -253,6 +253,75 @@ def test_a_second_run_changes_nothing(stage):
     assert plan["changes"] == []
 
 
+LOGIN_FILES = ("docsuri-v2-operator", "docsuri-v2-restore", "docsuri-v2-platform")
+
+
+def test_an_install_before_v2_0_4_moves_its_keychain_logins_into_root_only_files(stage):
+    """v2.0.4 (the Mac mini's installation verification, 2026-12-13): an install that kept
+    the operator tool's logins in the System keychain, readable by any account through
+    `/usr/bin/security`, gets one phase 3 change. Each login moves with the same password
+    (its role keeps it: no password script runs) into its root-only 0600 file, and its
+    item goes only once the file reads back the same; until then the phase's verify
+    refuses, and a second apply changes nothing."""
+    from docsuri_ops.arrangement.installer import FoldersDatabasePhase
+    from docsuri_ops.arrangement.phases import PhaseFailed
+
+    applied(stage)
+    paths, tools = stage.ctx.paths, stage.tools
+    values = {item: (paths.control / item).read_bytes() for item in LOGIN_FILES}
+    for item in LOGIN_FILES:  # as an install before v2.0.4: each login an item, no file
+        tools.keychain[item] = values[item]
+        (paths.control / item).unlink()
+    with pytest.raises(PhaseFailed, match="legacy-keychain-login-left"):
+        FoldersDatabasePhase().verify(stage.ctx)
+    scripts = len(stage.database.scripts)
+    outcome = Installer(stage.ctx).plan().as_dict()
+    changes = [change for change in outcome["changes"]
+               if change["action"] == "legacy-keychain-logins"]
+    assert len(changes) == 1 and changes[0]["phase"] == "folders-and-database"
+    assert changes[0]["target"] == ", ".join(LOGIN_FILES)
+    assert [change for change in outcome["changes"]
+            if change["phase"] == "folders-and-database"] == changes  # nothing regenerated
+    assert set(tools.keychain) == {*LOGIN_FILES, "DocSuri_Backup"}  # plan mode moves nothing
+    assert not [item for item in LOGIN_FILES if (paths.control / item).exists()]
+    applied(stage)
+    assert set(tools.keychain) == {"DocSuri_Backup"}
+    for item in LOGIN_FILES:
+        info = (paths.control / item).lstat()
+        assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600, item
+        assert tools.owner(paths.control / item) == 0, item
+        assert (paths.control / item).read_bytes() == values[item], item
+    assert not [script for script in stage.database.scripts[scripts:] if "PASSWORD" in script]
+    moved = [line for line in stage.ctx.log.lines() if line["step"] == "legacy-keychain-logins"]
+    assert [line.get("count") for line in moved if line["outcome"] == "done"] == [3]
+    FoldersDatabasePhase().verify(stage.ctx)
+    second = Installer(stage.ctx).apply()
+    assert second.failed is None and not [
+        change for change in second.as_dict()["changes"]
+        if change["action"] == "legacy-keychain-logins"]
+
+
+def test_a_keychain_login_whose_file_differs_stays_and_fails_the_phase(stage):
+    """v2.0.4: a login file already there (an earlier move whose item removal did not
+    finish) ends the move of its item only when it holds the same password; one that
+    differs fails phase 3 and keeps the item, so no password is lost either way."""
+    applied(stage)
+    paths, tools = stage.ctx.paths, stage.tools
+    same = (paths.control / "docsuri-v2-restore").read_bytes()
+    tools.keychain["docsuri-v2-restore"] = same
+    outcome = Installer(stage.ctx).apply()
+    assert outcome.failed is None, outcome.as_dict()
+    assert set(tools.keychain) == {"DocSuri_Backup"}
+    assert (paths.control / "docsuri-v2-restore").read_bytes() == same
+    other = secrets.token_hex(32).encode()  # generated per run (L1-36)
+    tools.keychain["docsuri-v2-operator"] = other
+    failed = Installer(stage.ctx).apply()
+    assert (failed.failed, failed.reason) == ("folders-and-database",
+                                              "login-file-differs:operator")
+    assert tools.keychain["docsuri-v2-operator"] == other
+    assert (paths.control / "docsuri-v2-operator").read_bytes() != other
+
+
 def test_the_installed_arrangement_has_its_owners_secrets_and_jobs(stage):
     applied(stage)
     tools, paths = stage.tools, stage.ctx.paths
@@ -276,8 +345,13 @@ def test_the_installed_arrangement_has_its_owners_secrets_and_jobs(stage):
         info = path.lstat()
         assert stat.S_ISDIR(info.st_mode), path
         assert (tools.owner(path), stat.S_IMODE(info.st_mode)) == (uid, mode), path
-    assert set(tools.keychain) == {"docsuri-v2-operator", "docsuri-v2-restore",
-                                   "docsuri-v2-platform", "DocSuri_Backup"}
+    # v2.0.4: the operator tool's logins are root's own 0600 files in `control/`; the System
+    # keychain holds only the backup volume's passphrase.
+    assert set(tools.keychain) == {"DocSuri_Backup"}
+    for item in LOGIN_FILES:
+        info = (paths.control / item).lstat()
+        assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600, item
+        assert tools.owner(paths.control / item) == 0, item
     assert tools.exclusions == {"/Library/DocSuri/", (
         "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")}
     assert {"org.docsuri.v2.postgres", "org.docsuri.models", "org.docsuri.tunnel",
@@ -683,10 +757,13 @@ def test_the_installations_verification_records_each_check(stage):
     from docsuri_ops.arrangement import verify
     from docsuri_ops.arrangement.macos import ToolFailed
 
-    refused = ("-k", "install", "docsuri-service-stop", "find-generic-password", "-w")
+    refused = ("-k", "install", "docsuri-service-stop", "find-generic-password", "-w",
+               "/bin/cat")
+    inputs = []
 
     def run(argv, **options):
         stage.tools.calls.append(("run", *argv[:3]))
+        inputs.append(options.get("input"))
         joined = " ".join(argv)
         if "status" in argv and stage.ctx.accounts.scheduler.name in argv:
             return b'{"ok": true}'
@@ -709,6 +786,37 @@ def test_the_installations_verification_records_each_check(stage):
     logged = [line for line in stage.ctx.log.lines() if line["phase"] == "verify"]
     assert [line["step"] for line in logged] == [result["check"] for result in results]
     assert list((stage.ctx.paths.isolation_evidence).glob("*.json"))  # the check's evidence
+    # v2.0.4: no check's command reads the installer's terminal (the backup agent's
+    # `status` waited out its bound on it on the Mac mini, 2026-12-13).
+    assert inputs and all(value == b"" for value in inputs)
+
+
+def test_your_login_must_read_neither_the_operator_login_file_nor_a_keychain_item(stage):
+    """v2.0.4 (the Mac mini, 2026-12-13): the check runs both reads as your login account,
+    the login's root-only file through `cat` and an item of its name through `security`,
+    and passes only when both are refused."""
+    from docsuri_ops.arrangement import verify
+    from docsuri_ops.arrangement.macos import ToolFailed
+
+    login = str(stage.ctx.paths.control / "docsuri-v2-operator")
+    for readable, passed in ((set(), True), ({"/bin/cat"}, False),
+                             ({"/usr/bin/security"}, False)):
+        seen: list[list[str]] = []
+
+        def run(argv, *, _readable=readable, _seen=seen, **options):
+            _seen.append(list(argv))
+            if argv[3] in _readable:
+                return b"secret"
+            raise ToolFailed("tool-failed:sudo")
+
+        stage.tools.run = run
+        check = dict(verify.checks(stage.ctx))["login-cannot-read-operator-login"]
+        assert check() is passed, readable
+        assert seen[0] == ["/usr/bin/sudo", "-u", stage.ctx.operator, "/bin/cat", login]
+        if passed:
+            assert seen[1] == ["/usr/bin/sudo", "-u", stage.ctx.operator, "/usr/bin/security",
+                               "find-generic-password", "-s", "docsuri-v2-operator", "-w",
+                               "/Library/Keychains/System.keychain"]
 
 
 def test_the_superuser_tcp_check_signs_in_as_the_rendered_superuser(stage, monkeypatch):
@@ -1014,7 +1122,8 @@ def key_start_context(tmp_path, clock):
 
     paths = ArrangementPaths.under(tmp_path / "prefix")
     log = InstallationLog(tmp_path / "installation-log.jsonl", clock=clock, base=tmp_path)
-    return SimpleNamespace(paths=paths, log=log, operator="maintainer", tools=None)
+    return SimpleNamespace(paths=paths, log=log, operator="maintainer", operator_uid=501,
+                           tools=None)
 
 
 def key_start_run(answer: dict, calls: list):
@@ -1152,7 +1261,10 @@ def test_a_word_that_succeeded_with_one_restart_failed_fails_and_the_next_apply_
 
 def test_the_installers_service_control_runs_the_operator_tool_as_you(tmp_path, clock):
     """`operator_service` runs the linked release's operator tool as your login account,
-    the command the checklist and the runbook name, with `{}` on standard input."""
+    the command the checklist and the runbook name, with `{}` on standard input. v2.0.4:
+    root drops to your account itself (uid, group, and a small environment of your own),
+    never through a second `sudo -u`, under which the tool's own password prompts could
+    not take your password (the Mac mini, 2026-12-13: `credential-not-released`)."""
     from docsuri_ops.arrangement import installer
 
     ctx = key_start_context(tmp_path, clock)
@@ -1160,26 +1272,59 @@ def test_the_installers_service_control_runs_the_operator_tool_as_you(tmp_path, 
 
     class Tools:
         def run(self, argv, *, input=None, **options):
-            seen.append((argv, input))
+            seen.append((argv, input, options))
             return json.dumps({"ok": True, "result": {"operationId": "op-1"}}).encode()
 
     ctx.tools = Tools()
     assert installer.operator_service(ctx)("stop", "org.docsuri.v2.host") == {
         "operationId": "op-1"}
-    ((argv, stdin),) = seen
-    assert argv == ["/usr/bin/sudo", "-u", "maintainer",
-                    str(ctx.paths.release / ".venv/bin/python"), "-I", "-m",
+    ((argv, stdin, options),) = seen
+    assert argv == [str(ctx.paths.release / ".venv/bin/python"), "-I", "-m",
                     "docsuri_ops.u8_platform", "service", "stop", "org.docsuri.v2.host",
                     "--production"]
+    assert "/usr/bin/sudo" not in argv
     assert stdin == b"{}"
+    assert options["user"] == 501 and options["ok_codes"] == (0, 1)
+    environment = options["env"]
+    assert environment["USER"] == environment["LOGNAME"] == "maintainer"
+    assert not [name for name in environment if name.startswith("SUDO_")]
 
-    class Refusing:
-        def run(self, argv, *, input=None, **options):
-            return json.dumps({"ok": False, "error": {"code": "FORBIDDEN"}}).encode()
+    # The tool's refusal reaches the failure as its own fixed reason, or its error's code.
+    for answer, reason in (
+        ({"ok": False, "error": {"code": "FORBIDDEN"}}, "forbidden"),
+        ({"ok": False, "reason": "credential-not-released"}, "credential-not-released"),
+        ({"ok": False, "reason": "Not a key; " + "x" * 200}, None),
+        ([], None),
+    ):
+        class Refusing:
+            def run(self, argv, *, input=None, _answer=answer, **options):
+                return json.dumps(_answer).encode()
 
-    ctx.tools = Refusing()
-    with pytest.raises(installer.ServiceControlFailed):
-        installer.operator_service(ctx)("start", "org.docsuri.v2.host")
+        ctx.tools = Refusing()
+        with pytest.raises(installer.ServiceControlFailed) as failed:
+            installer.operator_service(ctx)("start", "org.docsuri.v2.host")
+        assert failed.value.reason == reason, answer
+
+    # No login account named: nothing runs as root in its place.
+    ctx.tools, ctx.operator_uid, seen[:] = Tools(), 0, []
+    with pytest.raises(installer.ServiceControlFailed) as failed:
+        installer.operator_service(ctx)("stop", "org.docsuri.v2.host")
+    assert failed.value.reason == "operator-account-unset" and seen == []
+
+
+def test_the_keyring_start_names_the_service_controls_own_reason(tmp_path, clock):
+    """v2.0.4: a service control that fails with the tool's own reason reports it after
+    `service-control-failed:`, so the next look needs no rerun from root."""
+    from docsuri_ops.arrangement import installer
+
+    ctx = key_start_context(tmp_path, clock)
+
+    def service(action, label):
+        raise installer.ServiceControlFailed(action, "credential-not-released")
+
+    result = installer.installer_control_key_start(ctx, run=key_start_run({}, []),
+                                                   service=service)
+    assert result == {"failed": {"reason": "service-control-failed:credential-not-released"}}
 
 
 def test_the_installers_service_control_waits_as_long_as_its_password_prompts_need(
@@ -1424,9 +1569,12 @@ def test_each_secret_is_32_fresh_bytes_written_only_to_its_holder(
              paths.backup_agent / "v2-login": (607, 607),
              paths.scheduler_credentials: (611, 611),
              paths.profile / "platform-reader.json": (610, 610),
-             paths.control / "platform-provisioner.json": (0, 0)}
-    items = {"docsuri-v2-operator", "docsuri-v2-restore", "docsuri-v2-platform",
-             "DocSuri_Backup"}
+             paths.control / "platform-provisioner.json": (0, 0),
+             # v2.0.4: the operator tool's logins, root's own files.
+             paths.control / "docsuri-v2-operator": (0, 0),
+             paths.control / "docsuri-v2-restore": (0, 0),
+             paths.control / "docsuri-v2-platform": (0, 0)}
+    items = {"DocSuri_Backup"}
     assert set(tools.keychain) == items
     assert sorted((call[1], call[2]) for call in tools.calls if call[0] == "keychain_add") == (
         sorted((item, "root") for item in items))
@@ -1462,6 +1610,7 @@ def test_each_secret_is_32_fresh_bytes_written_only_to_its_holder(
     held += [json.loads((paths.profile / "platform-reader.json").read_bytes())[
         "password"].encode(), json.loads((paths.control / "platform-provisioner.json")
                                          .read_bytes())["password"].encode()]
+    held += [(paths.control / item).read_bytes() for item in LOGIN_FILES]
     held += [tools.keychain[item] for item in sorted(items)]
     assert held and all(value in stage.secrets for value in held), held
     assert len(held) == len(stage.secrets)
@@ -1549,11 +1698,10 @@ def test_the_volume_passphrase_goes_to_the_system_keychain_and_waits_for_your_co
     assert not any(secret.decode() in text for text in ITEMS.values())
     # L2-16 (D8, NFR3.6): checked by how passphrases are handled, never by names, since the
     # platform configuration legitimately carries your `v1Stores` paths. The apply's only
-    # keychain items are the three operator logins and the backup volume's passphrase,
-    # each once, and the only passphrase items it asks for are the backup volume's.
+    # keychain item is the backup volume's passphrase, once (v2.0.4: the operator logins
+    # are root-only files), and the only passphrase items it asks for are the volume's.
     items = sorted(call[1] for call in stage.tools.calls if call[0] == "keychain_add")
-    assert items == sorted(["docsuri-v2-operator", "docsuri-v2-restore", "docsuri-v2-platform",
-                            "DocSuri_Backup"])
+    assert items == ["DocSuri_Backup"]
     asking = {key: text for key, text in ITEMS.items()
               if "passphrase" in key.lower() or "passphrase" in text.lower()}
     assert sorted(asking) == ["volume-passphrase-changed", "volume-passphrase-saved"]
@@ -2864,7 +3012,8 @@ def test_a_password_change_outside_its_set_or_its_preconditions_changes_nothing(
     ledger.close()
 
 
-def test_a_password_change_that_fails_midway_says_where_it_stopped(stage, tmp_path, clock):
+def test_a_password_change_that_fails_midway_says_where_it_stopped(stage, tmp_path, clock,
+                                                                   monkeypatch):
     from docsuri_ops.arrangement import password_change as pc
     from docsuri_ops.production_tool import V2_ROLES
     from tests.u8_service_operations_integration import recovery_flows as rf
@@ -2890,17 +3039,19 @@ def test_a_password_change_that_fails_midway_says_where_it_stopped(stage, tmp_pa
     assert owners.read_bytes() == before and pending_names(paths) == []
     assert manifest.marker(paths) is None
     scripts = len(stage.database.scripts)
-    stored = dict(stage.tools.keychain)
+    # v2.0.4: the operator login is root's own file in `control/`; a rename over it that
+    # fails leaves the file as it was, and no pending copy beside it.
+    login = paths.control / "docsuri-v2-operator"
+    stored = login.read_bytes()
 
-    def storing_nothing(service, account, secret, **options):
-        """The keychain write that answers but keeps nothing."""
-        stage.tools._record("keychain_add", service, account, dict(options))
+    def refusing_rename(folder, source, target):
+        raise OSError("the rename was refused")
 
-    stage.tools.keychain_add = storing_nothing
-    result = pc.change_password(stage.ctx, "operator", actor=CHANGE_ACTOR, ledger=ledger)
-    del stage.tools.keychain_add
+    with monkeypatch.context() as patch:
+        patch.setattr(pc.safe_fs, "replace", refusing_rename)
+        result = pc.change_password(stage.ctx, "operator", actor=CHANGE_ACTOR, ledger=ledger)
     assert (result["outcome"], result["reason"]) == ("failed", "holder-not-rewritten"), result
-    assert stage.tools.keychain == stored
+    assert login.read_bytes() == stored and pending_names(paths) == []
     assert len(stage.database.scripts) == scripts + 1
     assert "ALTER ROLE docsuri_operator PASSWORD 'SCRAM-SHA-256$4096:" in (
         stage.database.scripts[-1])
@@ -3034,7 +3185,7 @@ def test_the_work_reader_names_only_work_under_way(tmp_path, clock):
         expected = {login: None for login in pc.HOLDERS}
         for login in pc.SCHEDULED:
             expected[login] = "scheduled-work-running" if scheduled else None
-        for login in pc.KEYCHAIN_LOGINS:
+        for login in pc.IN_PERSON_LOGINS:
             expected[login] = ("recovery-under-way" if recovery else
                                "migration-under-way" if migration else None)
         assert {login: pc.work_under_way(ledger, login) for login in pc.HOLDERS} == expected

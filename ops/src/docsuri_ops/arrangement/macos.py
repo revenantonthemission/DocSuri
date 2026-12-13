@@ -261,6 +261,13 @@ class MacTools:
                    + secret + f'" "{keychain}"\n'.encode())
         self.run([SECURITY, "-i"], input=command)
 
+    def keychain_delete(self, service: str, *, keychain: str = SYSTEM_KEYCHAIN) -> None:
+        """One generic-password item removed (as root); an absent item is not an error."""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", service):
+            raise ToolFailed("keychain-item-outside-its-form")
+        if self.keychain_has(service, keychain=keychain):
+            self.run([SECURITY, "delete-generic-password", "-s", service, keychain])
+
     def keychain_has(self, service: str, *, keychain: str = SYSTEM_KEYCHAIN) -> bool:
         return self._text([SECURITY, "find-generic-password", "-s", service, keychain]) is not None
 
