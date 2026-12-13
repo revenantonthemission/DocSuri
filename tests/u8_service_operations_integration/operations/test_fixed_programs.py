@@ -416,29 +416,73 @@ def operator_named(context: FixedContext, name: str) -> Path:
     return path
 
 
-def test_credential_release_writes_the_password_to_its_pipe_and_the_result_beside_it(context):
+def login_file(context: FixedContext, login: str, value: bytes, mode: int = 0o600) -> Path:
+    """The login's root-only file in `control/` (v2.0.4), owned here by the test's own
+    user (the context's `owner_uid`)."""
+    path = context.paths.control / f"docsuri-v2-{login}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(value)
+    os.chmod(path, mode)
+    return path
+
+
+def test_credential_release_writes_the_password_to_its_pipe_and_the_result_beside_it(
+        context, tmp_path):
+    """v2.0.4: the login comes from its root-only file in `control/`, never through
+    `/usr/bin/security` (which let any account read a System keychain item)."""
     import pwd
 
     account = pwd.getpwuid(os.getuid()).pw_name
     operator_named(context, account)
-    released = secrets.token_hex(16).encode() + b"\n"  # generated per run (L1-36)
-    context.run = Tools(stdout=released)
+    value = secrets.token_hex(16).encode()  # generated per run (L1-36)
+    path = login_file(context, "restore", value + b"\n")
     status, out, err = call("docsuri-credential-release", ["restore"], context,
                             environ={"SUDO_UID": str(os.getuid())})
-    assert status == 0 and out == released
+    assert status == 0 and out == value + b"\n"
     assert only_json(err) == {"ok": True, "login": "restore", "actor": account}
-    assert context.run.calls == [["/usr/bin/security", "find-generic-password", "-s",
-                                  "docsuri-v2-restore", "-w",
-                                  "/Library/Keychains/System.keychain"]]
+    assert context.run.calls == []
     status, out, err = call("docsuri-credential-release", ["restore"], context, {"x": 1})
     assert out == b"" and only_json(err) == {"ok": False, "reason": "input-field-refused"}
+
+    # Only the root-only file itself: not one others can read, a link, a second name, an
+    # empty or overlong file, another owner's, or none.
+    def refused() -> None:
+        status, out, err = call("docsuri-credential-release", ["restore"], context,
+                                environ={"SUDO_UID": str(os.getuid())})
+        assert (status, out) == (1, b"")
+        assert only_json(err) == {"ok": False, "reason": "credential-unavailable"}
+
+    for mode in (0o640, 0o644, 0o400):
+        login_file(context, "restore", value, mode)
+        refused()
+    kept = tmp_path / "kept-login"
+    login_file(context, "restore", value).rename(kept)
+    path.symlink_to(kept)
+    refused()
+    path.unlink()
+    os.link(kept, path)
+    refused()
+    path.unlink()
+    refused()
+    for content in (b"", b"\n", b"x" * 300):
+        login_file(context, "restore", content)
+        refused()
+    login_file(context, "restore", value)
+    context.owner_uid = os.getuid() + 1
+    operator_named(context, account)
+    status, out, err = call("docsuri-credential-release", ["restore"], context,
+                            environ={"SUDO_UID": str(os.getuid())})
+    assert out == b"" and only_json(err)["ok"] is False
 
 
 def test_the_credential_release_serves_only_the_account_sudo_authenticated_as_the_installed_operator(  # noqa: E501
         context, tmp_path):
     """Step 120(a) (D4, security-design § 5.3; L2-6): the account sudo authenticated
     (`SUDO_UID`, through patched user identifiers) must be the operator the root-owned
-    authority file names; every other caller is refused before the keychain is read."""
+    authority file names; every other caller is refused before its login file is read."""
     from types import SimpleNamespace
 
     accounts = {501: "maintainer", 502: "other"}
@@ -451,9 +495,10 @@ def test_the_credential_release_serves_only_the_account_sudo_authenticated_as_th
     context.lookup = lookup
     path = operator_named(context, "maintainer")
     released = secrets.token_hex(16).encode() + b"\n"  # generated per run (L1-36)
+    login_file(context, "operator", released)
 
     def release(uid: str | None):
-        context.run = Tools(stdout=released)
+        context.run = Tools()
         environ = {} if uid is None else {"SUDO_UID": uid}
         return call("docsuri-credential-release", ["operator"], context, environ=environ)
 

@@ -176,8 +176,13 @@ def check(config: AgentConfig, *, clock, volume=None,
     if space < config.space_floor_bytes:
         findings.append(LOW_SPACE)
     if writable:
-        # The earlier tool's own check: the archives folder writable and encrypted.
-        ready, _ = LocalDriveArchive(config.archives, encryption_probe=volume.encrypted).available()
+        # The earlier tool's own check: the archives folder writable, on an encrypted
+        # volume. Encryption is the volume's answer, asked of its mount point: `diskutil
+        # info` names no disk for a folder inside it, so asked of `archives/` it always
+        # read "not encrypted" and every real volume was unwritable (2026-12-13).
+        ready, _ = LocalDriveArchive(
+            config.archives, encryption_probe=lambda _folder: volume.encrypted(config.mount),
+        ).available()
         if not ready:
             findings.append("backup-volume-unwritable")
     return {

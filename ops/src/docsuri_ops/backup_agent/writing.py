@@ -209,7 +209,11 @@ class ArchiveWriter:
         return file_digest(staged)
 
     def _write_archive(self, staged: Path, name: str, digest: str) -> str:
-        adapter = LocalDriveArchive(self.config.archives, encryption_probe=self.volume.encrypted)
+        # Encryption asked of the volume's mount point, never of `archives/` (`status.check`).
+        adapter = LocalDriveArchive(
+            self.config.archives,
+            encryption_probe=lambda _folder: self.volume.encrypted(self.config.mount),
+        )
         written, encrypted, detail = adapter.write_archive(staged, name=name)
         if written is None:
             raise AgentRefused("archive-exists" if "already exists" in detail

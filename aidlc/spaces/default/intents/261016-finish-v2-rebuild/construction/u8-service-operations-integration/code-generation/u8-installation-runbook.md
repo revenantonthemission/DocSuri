@@ -212,10 +212,17 @@ echo '{"login": "<holder>"}' | sudo -k /Library/DocSuri/release/ops/bin/docsuri-
 | `platform-reader` | `docsuri_platform_reader` | `profile/platform-reader.json` | stop v2's three roles |
 | `scheduler` | `docsuri_scheduler`, `docsuri_platform_scheduler` | `scheduler/credentials.json` | not during a scheduled backup or verification |
 | `backup-agent` | `docsuri_backup_agent` | `backup-agent/v2-login` | not during a scheduled backup or verification |
-| `operator` | `docsuri_operator` | System keychain item `docsuri-v2-operator` | not during a release command, a recovery or a migration run |
-| `restore` | `docsuri_restore` | System keychain item `docsuri-v2-restore` | not during a release command, a recovery or a migration run |
-| `platform-operator` | `docsuri_platform_operator` | System keychain item `docsuri-v2-platform` | not during a release command, a recovery or a migration run |
+| `operator` | `docsuri_operator` | `control/docsuri-v2-operator` (root's, 0600) | not during a release command, a recovery or a migration run |
+| `restore` | `docsuri_restore` | `control/docsuri-v2-restore` (root's, 0600) | not during a release command, a recovery or a migration run |
+| `platform-operator` | `docsuri_platform_operator` | `control/docsuri-v2-platform` (root's, 0600) | not during a release command, a recovery or a migration run |
 | `provisioner` | `platform_control_provisioner` | `control/platform-provisioner.json` | nothing |
+
+The operator tool's three logins were System keychain items until v2.0.4. An item that
+`security` added without an access list trusts `/usr/bin/security`, so any account could
+read it with that tool, your login included. From v2.0.4 each is a root-owned 0600 file
+in `control/`, and the first `apply` of v2.0.4 on an earlier install moves each item,
+with the same password, into its file (phase 3, `legacy-keychain-logins`), then removes
+the item once the file reads back the same.
 
 For `owners` and `platform-reader`, stop v2's three roles first and start them again
 after, as in "Replacing the search cursor key" (§ 5): `service stop <label>` for each of
@@ -225,7 +232,7 @@ isolation check also read the reader's file at each run; one that reads it in th
 seconds of the change meets a refused login for that run only.
 
 **The answer.** One JSON line. Done: `ok` true, the holder's `roles`, the `holder` (its
-path under `/Library/DocSuri` or its keychain item) and the `consequence`:
+path under `/Library/DocSuri`) and the `consequence`:
 
 | Consequence | Meaning |
 |---|---|
@@ -245,7 +252,7 @@ Refused or failed: `ok` false with `reason`. Refused before anything changed:
 `verifier-not-set`. Failed partway:
 
 - `holder-not-rewritten`: the roles hold their new verifiers and the holder its old
-  passwords (or the keychain item did not read back as written), so their logins fail.
+  passwords (or the file did not read back as written), so their logins fail.
   Run the same command again; it sets new values in both.
 - `login-check-failed`: a role did not log in with its new value. Run the same command
   again.

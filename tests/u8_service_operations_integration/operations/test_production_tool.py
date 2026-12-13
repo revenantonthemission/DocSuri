@@ -2327,7 +2327,7 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
     """U8 plan Step 137(b) (D8, L2-7): each of the eight holders changed once, in the set's
     order, on the production-shaped instance. Each role's new value, read back from its
     holder, logs in with SCRAM and its old value is refused; each stored verifier is the
-    word's own computation over the new value with the salt it names. The keychain repair
+    word's own computation over the new value with the salt it names. The holder repair
     and the evidence follow; every role is set back in `finally`."""
     import base64
     import copy
@@ -2337,7 +2337,7 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
     from psycopg import sql
 
     from backend.modules.operations.ledger import Ledger
-    from docsuri_ops.arrangement import installer, keychain, safe_fs
+    from docsuri_ops.arrangement import installer, safe_fs
     from docsuri_ops.arrangement import manifest as arrangement_manifest
     from docsuri_ops.arrangement import password_change as pc
     from docsuri_ops.arrangement.checklist import InstallationLog
@@ -2397,9 +2397,10 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
     for key, document in documents.items():
         place(key, json.dumps(document, sort_keys=True).encode())
     place("backup-agent", passwords["backupAgent"].encode())
+    # v2.0.4: the operator tool's logins are root's own files in `control/`.
     for key, value in (("operator", passwords["operator"]), ("restore", passwords["restore"]),
                        ("platform-operator", passwords["platform"]["operator"])):
-        keychain.store_login(stage.tools, pc.HOLDERS[key].location, value.encode())
+        place(key, value.encode())
     paths.control_stops.mkdir(parents=True, exist_ok=True)
     now = af.NOW
     for label in V2_ROLES:
@@ -2417,12 +2418,8 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
         return document
 
     def held(key: str) -> dict[str, str]:
-        """Each role's value as its holder keeps it: the file through the no-link walk,
-        the item through the tools' read-back."""
+        """Each role's value as its holder keeps it: the file through the no-link walk."""
         holder = pc.HOLDERS[key]
-        if holder.kind == "keychain":
-            value = stage.tools.keychain_read(keychain.LOGIN_ITEMS[holder.location])
-            return {holder.roles[0]: bytes(value).decode()}
         raw = safe_fs.read_regular(paths.prefix, holder.location(paths))
         if holder.kind == "raw":
             return {holder.roles[0]: raw.decode()}
@@ -2460,7 +2457,7 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
     try:
         assert all(login(role, value) for role, value in current.items())
         for key, holder in pc.HOLDERS.items():
-            path = None if holder.kind == "keychain" else holder.location(paths)
+            path = holder.location(paths)
             before = json.loads(path.read_bytes()) if holder.kind == "file" else None
             result = pc.change_password(ctx, key, actor=actor, ledger=ledger)
             assert result["ok"] is True, (key, result)
@@ -2475,9 +2472,8 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
                 assert verifier.startswith("SCRAM-SHA-256$4096:"), role
                 salt = base64.b64decode(verifier.split(":", 1)[1].split("$", 1)[0])
                 assert verifier == pc.scram_sha256_verifier(new[role], salt=salt), role
-            if path is not None:
-                assert custody(path, holder.account) == (0o600, 1, True), key
-                assert not path.with_name(path.name + ".docsuri-pending").exists(), key
+            assert custody(path, holder.account) == (0o600, 1, True), key
+            assert not path.with_name(path.name + ".docsuri-pending").exists(), key
             if before is not None:
                 expected = copy.deepcopy(before)
                 for role, field in zip(holder.roles, holder.fields, strict=True):
@@ -2489,19 +2485,19 @@ def test_each_holder_changes_together_with_its_roles_new_scram_verifier(tmp_path
                     if any(value in script for value in seen)]
         assert [call for call in stage.tools.calls if call[0] == "restart"] == [
             ("restart", "system/org.docsuri.v2.standing")]
-        # The keychain repair: a write the keychain refuses leaves the roles on their new
-        # verifiers and the item on its old value, which is now refused; the same word run
-        # again sets new values in both.
+        # The holder repair: a rename the file system refuses leaves the roles on their
+        # new verifiers and the login file on its old value, which is now refused; the
+        # same word run again sets new values in both.
         role = "docsuri_restore"
         kept = held("restore")[role]
 
-        def refusing_write(service, account, secret, **options):
-            """Raise-only injection: the System keychain refuses this one write."""
-            raise RuntimeError("the keychain refused the write")
+        def refusing_rename(folder, source, target):
+            """Raise-only injection: the file system refuses this one rename."""
+            raise OSError("the rename was refused")
 
-        stage.tools.keychain_add = refusing_write
-        result = pc.change_password(ctx, "restore", actor=actor, ledger=ledger)
-        del stage.tools.keychain_add
+        with monkeypatch.context() as patch:
+            patch.setattr(pc.safe_fs, "replace", refusing_rename)
+            result = pc.change_password(ctx, "restore", actor=actor, ledger=ledger)
         assert (result["outcome"], result["reason"]) == ("failed", "holder-not-rewritten")
         assert held("restore")[role] == kept and not login(role, kept)
         result = pc.change_password(ctx, "restore", actor=actor, ledger=ledger)

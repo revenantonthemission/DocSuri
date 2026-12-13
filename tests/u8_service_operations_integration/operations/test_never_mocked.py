@@ -1636,7 +1636,7 @@ ALLOWED: tuple[Listed, ...] = (
     Listed(T + "operations/test_production_tool.py", 120, 123, THROUGH,
            "the tool's default connect on the production-shaped instance, each login "
            "recorded (Step 98(d))"),
-    Listed(T + "operations/test_production_tool.py", 2739, 2741, THROUGH,
+    Listed(T + "operations/test_production_tool.py", 2735, 2737, THROUGH,
            "the tool's default connect around every test of the file: each connection's "
            "`require_auth` is noted and the real connect answers (Step 164(d))"),
     Listed(T + "component/test_transactions_scram.py", 249, 260, THROUGH,
