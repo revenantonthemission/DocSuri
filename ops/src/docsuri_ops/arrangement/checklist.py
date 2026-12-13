@@ -45,6 +45,10 @@ ITEMS = {
     "with 5 minutes' grace; backup: 1 day with 2 hours; verification: 7 days with 6 hours).",
     "v1-model-calls-answer": "Confirm v1's model calls answer at 127.0.0.1:11434 from the "
     "system job.",
+    "standing-full-disk-access": "In System Settings > Privacy & Security > Full Disk "
+    "Access, press +, then Cmd-Shift-G, add /Library/DocSuri/runtimes/standing-python/bin/"
+    "python3.13 and switch it on: the standing job reads the backup volume on the external "
+    "drive only with it. Remove any entry for a python3.13 under /Library/DocSuri/releases/.",
     "volume-passphrase-changed": "Run `diskutil apfs changePassphrase DocSuri_Backup -user "
     "disk`, entering the old passphrase and, as the new one, the passphrase `sudo security "
     "find-generic-password -s DocSuri_Backup -w` shows.",

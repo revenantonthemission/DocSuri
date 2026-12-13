@@ -937,11 +937,37 @@ def test_the_installer_program_takes_one_word_and_runs_only_as_root(capsys, monk
 # --- your decisions of 2026-10-24: staging, the first manifest, migrate, log files --------------
 
 
-def test_phase_2_stages_with_no_operator_or_ledger_built(stage):
-    from docsuri_ops.production_wiring import staging_platform
-    from docsuri_ops.release import Stager
+CPYTHON = "cpython-3.13.7-macos-aarch64-none"
 
-    staged = []
+
+def fake_cpython(folder: Path, build: bytes = b"build 1") -> Path:
+    """A release folder's CPython and environment as the stager leaves them: uv's CPython
+    under `.python/` (its program, a link beside it, the standard library with a bytecode
+    cache, and its own `site-packages`), and `.venv/bin/python` linking to the program."""
+    root = folder / ".python" / CPYTHON
+    (root / "bin").mkdir(parents=True)
+    program = root / "bin" / "python3.13"
+    program.write_bytes(b"\xcf\xfa\xed\xfe " + build)
+    program.chmod(0o755)
+    (root / "bin" / "python3").symlink_to("python3.13")
+    library = root / "lib" / "python3.13"
+    (library / "__pycache__").mkdir(parents=True)
+    (library / "os.py").write_text("# the standard library\n")
+    (library / "__pycache__" / "os.cpython-313.pyc").write_bytes(b"cache")
+    (library / "site-packages" / "pip").mkdir(parents=True)
+    (library / "site-packages" / "pip" / "__init__.py").write_text("")
+    (root / "lib" / "libpython3.13.dylib").write_bytes(b"libpython " + build)
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").symlink_to(program)
+    packages = folder / ".venv" / "lib" / "python3.13" / "site-packages"
+    packages.mkdir(parents=True)
+    (packages / "docsuri-release.pth").write_text(f"{folder}\n")
+    return program
+
+
+def release_stager(stage, staged: list | None = None):
+    """Phase 2's `stage_release` as the stager leaves a release folder: its fixed
+    programs, root-owned and 0755, and its CPython and environment (`fake_cpython`)."""
 
     def stage_release(tag):
         from docsuri_ops.arrangement.render import FIXED_PROGRAMS
@@ -955,10 +981,20 @@ def test_phase_2_stages_with_no_operator_or_ledger_built(stage):
             # Root-owned, as the staging clone sets them (the fake tools record an owner
             # by path; phase 2 checks them through the `release` link).
             stage.tools.chown(stage.ctx.paths.release_bin / name, stage.ctx.root_uid, 0)
-        staged.append(tag)
+        fake_cpython(folder)
+        if staged is not None:
+            staged.append(tag)
         return folder
 
-    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", stage_release
+    return stage_release
+
+
+def test_phase_2_stages_with_no_operator_or_ledger_built(stage):
+    from docsuri_ops.production_wiring import staging_platform
+    from docsuri_ops.release import Stager
+
+    staged = []
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", release_stager(stage, staged)
     applied(stage)
     assert staged == ["v2.1.0"]
     assert os.readlink(stage.ctx.paths.release) == str(stage.ctx.paths.releases / "v2.1.0")
@@ -967,6 +1003,127 @@ def test_phase_2_stages_with_no_operator_or_ledger_built(stage):
     assert isinstance(stager, Stager)
     assert {name for name in vars(stager)} == {"paths", "github", "clone", "sync",
                                                "libraries_outside", "owner_uid"}
+
+
+def test_phase_2_gives_the_standing_job_its_own_copy_of_the_release_cpython(stage):
+    """2026-12-13: macOS keeps a system launch job out of the backup volume's files on the
+    external drive unless its program has Full Disk Access, which macOS grants by path.
+    Phase 2 copies the release's CPython to `runtimes/standing-python/`, links its
+    `site-packages` to the release environment's through the `release` link, and waits
+    for you to give that one program the access; the manifest lists it as a program."""
+    from docsuri_ops.arrangement.phases import STANDING_ITEM, interpreter_digest
+
+    paths = stage.ctx.paths
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", release_stager(stage)
+    planned = Installer(stage.ctx).plan().as_dict()["changes"]
+    assert {"phase": "runtimes", "action": "runtime", "target": str(paths.standing_python),
+            "difference": "release's CPython -> copied for the standing job when it "
+                          "differs"} in planned
+    applied(stage)
+    release = paths.releases / "v2.1.0" / ".python" / CPYTHON
+    program = paths.standing_interpreter
+    assert program.read_bytes() == (release / "bin" / "python3.13").read_bytes()
+    assert stat.S_ISREG(program.lstat().st_mode) and not program.lstat().st_mode & 0o022
+    assert (paths.standing_python / "lib" / "libpython3.13.dylib").is_file()
+    assert os.readlink(paths.standing_python / "bin" / "python3") == "python3.13"
+    packages = paths.standing_python / "lib" / "python3.13" / "site-packages"
+    assert os.readlink(packages) == str(paths.release / ".venv/lib/python3.13/site-packages")
+    assert (packages / "docsuri-release.pth").is_file()  # the release's, through the link
+    assert interpreter_digest(paths.standing_python) == interpreter_digest(release)
+    assert stage.asked.count(STANDING_ITEM) == 1
+    assert not list(paths.runtimes.glob(".standing-python-*"))
+    entries = json.loads((paths.control / "arrangement-manifest.json").read_bytes())["files"]
+    assert [(entry["kind"], entry["root"]) for entry in entries
+            if entry["path"] == "runtimes/standing-python/bin/python3.13"] == [
+        ("program", "runtimes/standing-python")]
+    # A second apply finds the copy the release's: no change, nothing asked again.
+    assert not [change for change in Installer(stage.ctx).plan().as_dict()["changes"]
+                if change["target"] == str(paths.standing_python)]
+    applied(stage)
+    assert stage.asked.count(STANDING_ITEM) == 1
+
+
+def test_phase_2_copies_the_standing_interpreter_again_when_the_release_cpython_differs(stage):
+    from docsuri_ops.arrangement.phases import RuntimesPhase, standing_python_state
+
+    paths = stage.ctx.paths
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", release_stager(stage)
+    applied(stage)
+    library = paths.releases / "v2.1.0" / ".python" / CPYTHON / "lib" / "libpython3.13.dylib"
+    library.write_bytes(b"libpython build 2")  # another CPython build in the release
+    with pytest.raises(PhaseFailed, match="standing-python-differs"):
+        RuntimesPhase().verify(stage.ctx)
+    planned = [change for change in Installer(stage.ctx).plan().as_dict()["changes"]
+               if change["target"] == str(paths.standing_python)]
+    assert [change["difference"] for change in planned] == [
+        "differs -> the release's CPython, copied for the standing job"]
+    applied(stage)
+    assert (paths.standing_python / "lib" / "libpython3.13.dylib").read_bytes() == (
+        b"libpython build 2")
+    assert standing_python_state(stage.ctx) is None
+    # A bytecode cache the release's CPython writes is not a difference.
+    cache = paths.releases / "v2.1.0" / ".python" / CPYTHON / "lib" / "python3.13" / (
+        "__pycache__")
+    (cache / "stat.cpython-313.pyc").write_bytes(b"new cache")
+    assert standing_python_state(stage.ctx) is None
+
+
+@pytest.mark.parametrize("damage, state", [
+    ("packages", "packages"), ("mode", "mode"), ("link", "link"), ("absent", "absent")])
+def test_phase_2_verify_refuses_a_standing_interpreter_that_is_not_the_release(stage, damage,
+                                                                                 state):
+    import shutil
+
+    from docsuri_ops.arrangement.phases import RuntimesPhase
+
+    paths = stage.ctx.paths
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", release_stager(stage)
+    applied(stage)
+    packages = paths.standing_python / "lib" / "python3.13" / "site-packages"
+    if damage == "packages":
+        packages.unlink()
+        packages.mkdir()
+    elif damage == "mode":
+        paths.standing_interpreter.chmod(0o777)
+    elif damage == "link":
+        shutil.move(paths.standing_python, paths.runtimes / "elsewhere")
+        paths.standing_python.symlink_to(paths.runtimes / "elsewhere")
+    else:
+        shutil.rmtree(paths.standing_python)
+    with pytest.raises(PhaseFailed, match=f"standing-python-{state}$"):
+        RuntimesPhase().verify(stage.ctx)
+
+
+def test_phase_2_refuses_a_release_whose_environment_is_not_its_own_cpython(stage):
+    def stage_release(tag):
+        folder = release_stager(stage)(tag)
+        link = folder / ".venv" / "bin" / "python"
+        link.unlink()
+        link.symlink_to("/usr/bin/python3")  # outside the release's `.python/`
+        return folder
+
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", stage_release
+    outcome = Installer(stage.ctx).apply()
+    assert (outcome.failed, outcome.reason) == ("runtimes", "release-interpreter-missing")
+    assert not stage.ctx.paths.standing_python.exists()
+
+
+def test_phase_4_reloads_the_standing_job_when_its_definition_changes(stage):
+    """A loaded job keeps the definition it was loaded with: phase 4 boots the standing
+    job out and bootstraps it from its new definition, so it runs its own interpreter;
+    no other loaded job is reloaded."""
+    applied(stage)
+    definition = stage.ctx.paths.launch_daemons / "org.docsuri.v2.standing.plist"
+    definition.write_bytes(definition.read_bytes().replace(b"standing-python", b"elsewhere"))
+    host = stage.ctx.paths.launch_daemons / "org.docsuri.v2.host.plist"
+    host.write_bytes(host.read_bytes().replace(b"-I", b"-E"))
+    before = len(stage.tools.calls)
+    applied(stage)
+    launched = [call for call in stage.tools.calls[before:]
+                if call[0] in ("bootout", "bootstrap")]
+    assert launched == [("bootout", "system/org.docsuri.v2.standing"),
+                        ("bootstrap", "org.docsuri.v2.standing")]
+    assert b"standing-python" in definition.read_bytes()
 
 
 def test_the_first_manifest_loads_and_names_its_rehearsal_database(stage):
