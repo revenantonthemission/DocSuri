@@ -922,6 +922,11 @@ def manifest_now(ctx: InstallContext, *, version: int | None = None) -> Manifest
         found += [_runtime_entry(ctx, folder / config_file, "config", None)
                   for config_file in pin.config_files]
         entries += [entry for entry in found if entry is not None]
+    # The standing job's own interpreter (phase 2), the one program given Full Disk Access.
+    standing = _runtime_entry(ctx, ctx.paths.standing_interpreter, "program",
+                              ctx.paths.standing_python)
+    if standing is not None:
+        entries.append(standing)
     for name in render.FIXED_PROGRAMS:
         path = ctx.paths.release_bin / name
         if path.is_file():
