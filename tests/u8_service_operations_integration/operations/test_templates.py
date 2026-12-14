@@ -245,6 +245,10 @@ def test_each_long_running_job_keeps_alive_and_the_root_jobs_do_not(rendered, pa
         "--log-folder", f"{paths.prefix}/profile/logs"]
     assert jobs["org.docsuri.v2.host"]["ProgramArguments"][-3:] == [
         "host", "--profile", f"{paths.prefix}/profile/environment.json"]
+    # The standing job runs on its own copy of the release's CPython, the one program
+    # given Full Disk Access for the backup volume on the external drive (2026-12-13).
+    assert jobs["org.docsuri.v2.standing"]["ProgramArguments"] == [
+        str(paths.standing_interpreter), "-I", f"{release}/ops/bin/docsuri-standing"]
     for job in jobs.values():
         for key in ("StandardOutPath", "StandardErrorPath"):
             assert job[key].startswith(str(paths.prefix) + "/")
@@ -505,6 +509,9 @@ def test_each_launch_job_is_its_account_with_its_schedule_and_logs():
         assert logrotate.OWN_LOG.fullmatch(name), name
     for label in LONG_RUNNING:
         assert jobs[label]["KeepAlive"] is True and jobs[label]["ExitTimeOut"] == 30, label
+    assert jobs["org.docsuri.v2.standing"]["ProgramArguments"] == [
+        "/Library/DocSuri/runtimes/standing-python/bin/python3.13", "-I",
+        "/Library/DocSuri/release/ops/bin/docsuri-standing"]
     assert jobs["org.docsuri.v2.maintenance"]["ProgramArguments"] == [
         "/Library/DocSuri/release/.venv/bin/python", "-I", "-m", "backend.maintenance_server",
         "--build", "/Library/DocSuri/release/frontend/dist", "--port", "18201",

@@ -36,7 +36,8 @@
     {
       "label": "org.docsuri.v2.standing",
       "account": "scheduler",
-      "arguments": ["${release}/ops/bin/docsuri-standing"],
+      "arguments": ["${prefix}/runtimes/standing-python/bin/python3.13", "-I",
+                    "${release}/ops/bin/docsuri-standing"],
       "workingDirectory": "${prefix}/scheduler",
       "keepAlive": true,
       "logs": "${prefix}/scheduler/logs/standing"

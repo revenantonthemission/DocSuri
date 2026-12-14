@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import keychain, render, runtimes, safe_fs
 from .checklist import Checklist, InstallationLog
-from .paths import Accounts, ArrangementPaths
+from .paths import STANDING_PYTHON_NAME, Accounts, ArrangementPaths
 
 PHASE_NAMES = ("accounts", "runtimes", "folders-and-database", "rule-files",
                "models-and-tunnel", "filter-volume-and-jobs", "restart-and-check")
@@ -352,6 +352,130 @@ def _extract(data: bytes, into: Path) -> Path:
     return into
 
 
+# --- the standing job's interpreter (phase 2) --------------------------------------------------
+#
+# The backup volume is on an external drive, and macOS's privacy protection keeps a
+# system launch job out of an external drive's files unless the job's program has Full
+# Disk Access (found on this Mac on 2026-12-13: the agent, run by the standing job,
+# could read the mount point but not U8's folder; from your Terminal it could). macOS
+# grants that access to one program path, and every role's interpreter is the release's
+# CPython under `releases/<tag>/`, so a grant there would reach every role, the host
+# included, and would end with the next release. The standing job, the only job that
+# runs the agent, therefore runs its own copy of that CPython at one stable path, and
+# only that copy is given the access (checklist item `standing-full-disk-access`). The
+# copy's `site-packages` is a link to the release environment's own, through the
+# `release` link, so the standing job always runs the installed release's code.
+
+STANDING_ITEM = "standing-full-disk-access"
+_SKIPPED = "__pycache__"
+
+
+def release_interpreter(ctx: InstallContext) -> Path:
+    """The release's own CPython program: what its environment's `python` resolves to,
+    a regular file inside the release folder's `.python/`, under the name the standing
+    job's launch definition names."""
+    release = Path(os.path.realpath(ctx.paths.release))
+    found = Path(os.path.realpath(ctx.paths.release / ".venv" / "bin" / "python"))
+    if not found.is_relative_to(release / ".python") or not _regular_file(found):
+        raise PhaseFailed("release-interpreter-missing")
+    if found.name != STANDING_PYTHON_NAME:
+        raise PhaseFailed("release-interpreter-differs")
+    return found
+
+
+def standing_packages(ctx: InstallContext, root: Path | None = None) -> tuple[Path, Path]:
+    """The copy's `site-packages` name, and the link target it holds: the release
+    environment's `site-packages`, through the `release` link."""
+    relative = Path("lib") / STANDING_PYTHON_NAME / "site-packages"
+    return (root or ctx.paths.standing_python) / relative, ctx.paths.release / ".venv" / relative
+
+
+def interpreter_digest(root: Path) -> str:
+    """One digest over a CPython folder: every name under it, each file's bytes and each
+    link's target, leaving out bytecode caches (rewritten by whoever runs it) and
+    `site-packages` (the copy holds a link there)."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    packages = Path("lib") / STANDING_PYTHON_NAME / "site-packages"
+    for folder, names, files in os.walk(root):
+        relative = Path(folder).relative_to(root)
+        names[:] = sorted(name for name in names
+                          if name != _SKIPPED and relative / name != packages)
+        # A link to a folder is listed with the folders and not walked into; a link
+        # whose target is missing is listed with the files.
+        entries = files + [name for name in names if (Path(folder) / name).is_symlink()]
+        for name in sorted(name for name in entries if relative / name != packages):
+            path = Path(folder) / name
+            digest.update(str(relative / name).encode() + b"\0")
+            if path.is_symlink():
+                digest.update(b"link\0" + os.readlink(path).encode() + b"\0")
+            elif path.is_file():
+                with path.open("rb") as stream:
+                    while block := stream.read(1 << 20):
+                        digest.update(block)
+                digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def standing_python_state(ctx: InstallContext) -> str | None:
+    """Why the standing job's interpreter is not the installed release's CPython, or None
+    when it is: absent, a link, not root's, writable by others, its `site-packages` not
+    the release environment's, or other bytes than the release's."""
+    folder, program = ctx.paths.standing_python, ctx.paths.standing_interpreter
+    if folder.is_symlink():
+        return "link"
+    if not _regular_file(program):
+        return "absent"
+    for path in (folder, program):
+        if ctx.tools.owner(path) != ctx.root_uid:
+            return "owner"
+        if stat.S_IMODE(path.lstat().st_mode) & 0o022:
+            return "mode"
+    packages, target = standing_packages(ctx)
+    if not packages.is_symlink() or os.readlink(packages) != str(target):
+        return "packages"
+    release = release_interpreter(ctx).parent.parent
+    if interpreter_digest(folder) != interpreter_digest(release):
+        return "differs"
+    return None
+
+
+def place_standing_python(ctx: InstallContext) -> None:
+    """The release's CPython copied whole to `runtimes/standing-python/` (root's, nothing
+    writable by others), its `site-packages` replaced by the link, then put in place by
+    one rename; then you give the copy Full Disk Access (`standing-full-disk-access`):
+    a new copy is a program macOS has not seen."""
+    source = release_interpreter(ctx).parent.parent
+    staging = Path(tempfile.mkdtemp(prefix=".standing-python-", dir=ctx.paths.runtimes))
+    try:
+        copy = staging / "copy"
+        shutil.copytree(source, copy, symlinks=True)
+        packages, target = standing_packages(ctx, copy)
+        if packages.is_symlink() or packages.is_file():
+            packages.unlink()
+        elif packages.exists():
+            shutil.rmtree(packages)
+        packages.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, packages)
+        for folder, _names, files in os.walk(copy):
+            for path in [Path(folder), *(Path(folder) / name for name in files)]:
+                info = path.lstat()
+                if not stat.S_ISLNK(info.st_mode) and stat.S_IMODE(info.st_mode) & 0o022:
+                    os.chmod(path, stat.S_IMODE(info.st_mode) & ~0o022)
+        ctx.tools.chown(copy, ctx.root_uid, 0)
+        ctx.tools.chown(copy / "bin" / STANDING_PYTHON_NAME, ctx.root_uid, 0)
+        destination = ctx.paths.standing_python
+        if destination.is_symlink() or destination.exists():
+            os.replace(destination, staging / "previous")
+        os.replace(copy, destination)
+        ctx.tools.moved(copy, destination)
+        ctx.tools.moved(copy / "bin" / STANDING_PYTHON_NAME, ctx.paths.standing_interpreter)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    ctx.checklist.wait("runtimes", STANDING_ITEM)
+
+
 class RuntimesPhase:
     name = "runtimes"
 
@@ -453,7 +577,31 @@ class RuntimesPhase:
         release = self._release_change(ctx)
         if release is not None:
             found.append(release)
+        standing = self._standing_change(ctx)
+        if standing is not None:
+            found.append(standing)
         return found
+
+    def _standing_change(self, ctx: InstallContext) -> Change | None:
+        """The standing job's interpreter, after the release: compared with the release
+        staged by this run once it is there, or now with the installed one."""
+        if ctx.release_tag is None:
+            return None
+        target = str(ctx.paths.standing_python)
+
+        def apply() -> None:
+            if standing_python_state(ctx) is not None:
+                place_standing_python(ctx)
+
+        if not ctx.paths.release.is_symlink():
+            return Change(self.name, "runtime", target,
+                          "release's CPython -> copied for the standing job when it differs",
+                          apply)
+        state = standing_python_state(ctx)
+        if state is None:
+            return None
+        return Change(self.name, "runtime", target,
+                      f"{state} -> the release's CPython, copied for the standing job", apply)
 
     def verify(self, ctx: InstallContext) -> None:
         from .macos import loads_only_from
@@ -475,6 +623,9 @@ class RuntimesPhase:
                     raise PhaseFailed(f"runtime-file-missing:{pin.name}")
         if ctx.release_tag is not None:
             verify_release_programs(ctx, ctx.paths.release_bin)
+            state = standing_python_state(ctx)
+            if state is not None:
+                raise PhaseFailed(f"standing-python-{state}")
 
 
 def verify_release_programs(ctx: InstallContext, folder: Path) -> None:
@@ -508,6 +659,12 @@ def set_program_modes(ctx: InstallContext, folder: Path) -> list[str]:
 # --- phase 4: rule files ---------------------------------------------------------------------
 
 
+# The jobs phase 4 reloads when their definition changes. Only the standing job: v2's
+# roles are stopped and started through service control, and the others' definitions
+# have not changed since they were first loaded.
+RELOADED_JOBS = ("org.docsuri.v2.standing",)
+
+
 class RuleFilesPhase:
     name = "rule-files"
 
@@ -528,8 +685,23 @@ class RuleFilesPhase:
                 change = Change(change.phase, change.action, change.target, change.difference,
                                 lambda item=item, inner=change.apply: self._sudoers(ctx, item,
                                                                                     inner))
+            elif item.target.parent == ctx.paths.launch_daemons and (
+                    item.target.stem in RELOADED_JOBS):
+                change = Change(change.phase, change.action, change.target, change.difference,
+                                lambda item=item, inner=change.apply: self._reload(ctx, item,
+                                                                                   inner))
             found.append(change)
         return found
+
+    def _reload(self, ctx: InstallContext, item: render.Rendered, write: Callable) -> None:
+        """A loaded job keeps the definition it was loaded with: after its new one is
+        written, the job is booted out and bootstrapped from it, so it runs the program
+        the definition names now. A job not yet loaded is bootstrapped by phase 6."""
+        write()
+        label = item.target.stem
+        if ctx.tools.job_state(label) is not None:
+            ctx.tools.bootout(f"system/{label}")
+            ctx.tools.bootstrap(item.target)
 
     def _sudoers(self, ctx: InstallContext, item: render.Rendered, write: Callable) -> None:
         """`visudo -c -f` on the rules before they are put in place: a rule that does not

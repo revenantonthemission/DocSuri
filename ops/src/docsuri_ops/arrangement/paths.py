@@ -123,6 +123,9 @@ class DatabaseRoles:
 DATABASE_ROLES = DatabaseRoles()
 
 PREFIX = Path("/Library/DocSuri")
+# The release's CPython program, by name (`release.yml` and the stager pin 3.13): the
+# standing job's launch definition names its copy under this name.
+STANDING_PYTHON_NAME = "python3.13"
 
 
 SYSTEM_ROOT = Path("/")
@@ -209,6 +212,17 @@ class ArrangementPaths:
     @property
     def cloudflared_runtime(self) -> Path:
         return self.runtimes / "cloudflared-2026.10.3"
+
+    @property
+    def standing_python(self) -> Path:
+        """The standing job's own copy of the release's CPython (`standing_interpreter`):
+        macOS gives Full Disk Access by program path, and the backup volume sits on an
+        external drive, so this one stable path is the only program that needs it."""
+        return self.runtimes / "standing-python"
+
+    @property
+    def standing_interpreter(self) -> Path:
+        return self.standing_python / "bin" / STANDING_PYTHON_NAME
 
     # Root-owned folders.
     @property
