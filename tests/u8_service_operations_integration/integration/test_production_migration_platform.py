@@ -366,9 +366,14 @@ def copied_parts(stage, tool, reported: dict, snapshot: dict) -> None:
     assert LISTING_MEMBER in objects
     assert sorted((item["key"], item["size"], item["etag"]) for item in split_listing(
         objects[LISTING_MEMBER])) == sorted(listed)
+    # The models the import can read: every `paper_version_state` reference (2101.00003
+    # is named by no index document) and each index pair (2101.00006 has no row); the
+    # orphan model is only listed (L1-37 as revised on 2026-12-16).
     assert set(objects) - {LISTING_MEMBER} == {key for key in keys
-                                               if key.startswith("doc-model/")}
+                                               if key.startswith("doc-model/")} - {
+        "doc-model/2109.99999/v1.json"}
     assert "doc-model/2101.00006/v1.json" in objects
+    assert "doc-model/2101.00003/v1.json" in objects
     copied = [json.loads(line) for line in archives["index"]["documents.jsonl"].splitlines()
               if line.strip()]
     read = OpenSearchDocuments(INDEX_URL, v1.dataset["index"])()

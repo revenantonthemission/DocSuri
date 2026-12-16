@@ -305,7 +305,9 @@ class SyntheticV1:
                 })
         return documents
 
-    def objects(self) -> dict[str, bytes]:
+    def objects(self, wanted=None) -> dict[str, bytes]:
+        """The papers' document models by key; with `wanted`, only the keys it names (the
+        snapshot's `objects(wanted)`)."""
         objects = {}
         for paper, (versions, kind) in PAPERS.items():
             for version in versions:
@@ -317,6 +319,8 @@ class SyntheticV1:
                 else:
                     value = document(paper, version)
                 objects[key] = json.dumps(value).encode()
+        if wanted is not None:
+            return {key: body for key, body in objects.items() if key in wanted}
         return objects
 
     def bucket_extras(self) -> dict[str, bytes]:

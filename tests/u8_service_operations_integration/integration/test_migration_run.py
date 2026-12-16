@@ -779,8 +779,11 @@ def test_the_v1_readers_read_every_document_and_object_within_their_bounds():
             self.asked.append(Key)
             return {"Body": Body(Key.encode())}
 
+    # Every listed key wanted: only the public models under `doc-model/` are read, never
+    # a figure, an upload or a private document's model (L1-37 as revised on 2026-12-16).
+    wanted = {key for key, _ in listed}
     client = Client()
-    read = BucketObjects(client, "v1-bucket")()
+    read = BucketObjects(client, "v1-bucket")(wanted)
     members = {key: value for key, value in read.items() if key != "v1-object-listing.jsonl"}
     assert members == {"doc-model/a/v1.json": b"doc-model/a/v1.json",
                        "doc-model/z/v1.json": b"doc-model/z/v1.json"}
@@ -796,25 +799,25 @@ def test_the_v1_readers_read_every_document_and_object_within_their_bounds():
     cut = Client()
     cut.get_object = lambda *, Bucket, Key: {"Body": ShortBody(b"{")}
     with pytest.raises(StreamCut):
-        BucketObjects(cut, "v1-bucket")()
+        BucketObjects(cut, "v1-bucket")(wanted)
     # A member rewritten after the listing (listed at 2 bytes, served longer than 16 MiB)
     # is refused on the bytes read, not passed on the listed size.
     rewritten = Client()
     rewritten.get_object = lambda *, Bucket, Key: {"Body": Body(b"x" * (16 * 1024 * 1024 + 2))}
     with pytest.raises(SnapshotRefused) as refused:
-        BucketObjects(rewritten, "v1-bucket")()
+        BucketObjects(rewritten, "v1-bucket")(wanted)
     assert refused.value.reason == "v1-objects-exceed-their-bound"
     # A member listed over 16 MiB is refused; the 64 MiB upload, never read, is not.
     huge = Client()
     huge.pages[0]["Contents"][0]["Size"] = 16 * 1024 * 1024 + 1
     with pytest.raises(SnapshotRefused) as refused:
-        BucketObjects(huge, "v1-bucket")()
+        BucketObjects(huge, "v1-bucket")(wanted)
     assert refused.value.reason == "v1-objects-exceed-their-bound"
     original = snapshot_module.MAX_LISTED_OBJECTS
     snapshot_module.MAX_LISTED_OBJECTS = 4
     try:
         with pytest.raises(SnapshotRefused) as refused:
-            BucketObjects(Client(), "v1-bucket")()
+            BucketObjects(Client(), "v1-bucket")(wanted)
         assert refused.value.reason == "v1-object-listing-exceeds-its-bound"
     finally:
         snapshot_module.MAX_LISTED_OBJECTS = original
@@ -859,7 +862,7 @@ def test_the_snapshot_lists_v1s_uploads_by_key_and_size():
             return {"Body": __import__("io").BytesIO(body)}
 
     store = Store()
-    read = BucketObjects(store, "v1-bucket")()
+    read = BucketObjects(store, "v1-bucket")(set(stored))
     assert store.asked == ["doc-model/2101.00001/v1.json"]
     assert set(read) == {"doc-model/2101.00001/v1.json", LISTING_MEMBER}
     assert split_listing(read[LISTING_MEMBER]) == sorted(
