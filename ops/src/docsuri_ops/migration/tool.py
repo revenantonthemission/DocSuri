@@ -64,6 +64,16 @@ def _header_fits(request: dict) -> bool:
     return len(json.dumps(header).encode()) + HEADER_ROOM <= MAX_INPUT
 
 
+def _reason(error: Exception) -> str:
+    """A failure's reason: its own reason or code, else its class with its fixed message
+    (an `ArchiveRefused` says which check refused)."""
+    named = getattr(error, "reason", None) or getattr(error, "code", None)
+    if named:
+        return str(named)
+    message = str(error).strip()
+    return f"{type(error).__name__}: {message}"[:200] if message else type(error).__name__
+
+
 class Interrupted(Exception):
     """A phase boundary found a reason to stop: the run is interrupted, not failed."""
 
@@ -189,12 +199,17 @@ class MigrationTool:
             except Interrupted as stop:
                 self.runs.interrupt(run_id, phase)
                 return {**self.runs.require(run_id), "reason": stop.reason}
+            except KeyboardInterrupt:
+                # The person stopped the process (Ctrl-C, or SIGTERM turned into one by the
+                # words' entry): the run is interrupted in its phase, so `resume` or
+                # `abandon` can take it, instead of staying in a phase no process drives.
+                self.runs.interrupt(run_id, phase)
+                raise
             except (OperationsError, SnapshotRefused, ArchiveRefused, ValueError,
                     RuntimeError, psycopg.Error) as error:
                 # Any other database error fails the run through `fail()`, which disposes
                 # its copies (Step 68(h), addition 4).
-                return self.fail(run_id, getattr(error, "reason", None) or
-                                 getattr(error, "code", None) or type(error).__name__)
+                return self.fail(run_id, _reason(error))
 
     def _prepare(self, run: dict) -> None:
         if run["kind"] == "final":

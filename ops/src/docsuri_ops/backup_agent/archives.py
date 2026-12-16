@@ -23,7 +23,10 @@ from pathlib import Path
 MANIFEST = "manifest.json"
 MAX_MEMBERS = 100_000
 MAX_MEMBER = 64 * 1024 * 1024
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,511}")
+# ':' is allowed because v1's private uploads are stored under `doc-model/userdoc:<uuid>/`
+# (v1_source.PRIVATE_PAPER_ID_PREFIX). Members are only ever read in memory, never
+# extracted to a filesystem, so it cannot form a path of its own.
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}")
 
 
 class ArchiveRefused(ValueError):
