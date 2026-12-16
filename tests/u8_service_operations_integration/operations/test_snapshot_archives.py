@@ -46,6 +46,12 @@ def test_a_packed_archive_reads_back_and_verifies(tmp_path):
     assert not verify(path)
 
 
+def test_a_private_upload_key_from_v1_packs_and_reads_back():
+    # v1 keeps private uploads under `doc-model/userdoc:<uuid>/` (v1_source).
+    key = "doc-model/userdoc:02c84aac-ddb1-589e-9bd1-f2a662100083/v1.json"
+    assert unpack_bytes(pack({key: b"{}"})) == {key: b"{}"}
+
+
 @pytest.mark.parametrize("name", ["../escape", "/absolute", archives.MANIFEST, ""])
 def test_a_member_outside_the_form_is_not_packed(name):
     with pytest.raises(ArchiveRefused):
