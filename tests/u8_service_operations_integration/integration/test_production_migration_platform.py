@@ -478,7 +478,11 @@ def test_the_index_and_object_store_admit_only_reads_at_the_named_origin(stage, 
                       aws_secret_access_key=stage.v1.secret["objectsPassword"],
                       region_name="ap-northeast-2", config=Config(signature_version="s3v4"))
     objects = production.read_only_objects(sources, client_factory=lambda: s3)
-    assert objects()  # every document model, read
+    import u8_fixtures
+    from backend.modules.operations.migration.v1_source import LISTING_MEMBER
+
+    wanted = set(u8_fixtures.v1_dataset(Path(stage.realm.root)).objects())
+    assert set(objects(wanted)) - {LISTING_MEMBER} == wanted  # the wanted models, read
     with pytest.raises(SnapshotRefused, match="v1-write-refused"):
         s3.put_object(Bucket=sources.bucket, Key="docmodel/written.json", Body=b"{}")
     with pytest.raises(SnapshotRefused, match="v1-write-refused"):

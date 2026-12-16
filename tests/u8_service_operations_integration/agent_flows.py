@@ -54,6 +54,9 @@ class FakeTools:
     # `end_sessions` call's arguments (U8 plan Step 122(a)).
     watches: list[tuple] = field(default_factory=list)
     ended: list[tuple] = field(default_factory=list)
+    # The document-model references v1's paper versions hold, as `doc_model_refs` reads
+    # them after a snapshot's dump (L1-37 as revised on 2026-12-16).
+    refs: list[str] = field(default_factory=list)
 
     def tables(self, database):
         self.calls.append(("tables", database))
@@ -70,6 +73,10 @@ class FakeTools:
     def dump(self, database, sink):
         self.calls.append(("dump", database))
         sink.write(self.body + database.encode())
+
+    def doc_model_refs(self, database):
+        self.calls.append(("doc-model-refs", database))
+        return list(self.refs)
 
     def toc_tables(self, archive):
         self.calls.append(("toc", archive.name))
