@@ -49,7 +49,9 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -376,6 +378,14 @@ def production_appender(ledger) -> Callable[[dict], dict]:
 
 
 def _commit(root: Path) -> str:
+    """The commit the tool runs from: an installed release's identity file first (a
+    release folder is root's, so `git` refuses it as dubious ownership for the operator),
+    then the checkout's own `git` head, else forty zeros."""
+    from docsuri_ops.release import folder_identity
+
+    identity = folder_identity(root)
+    if identity is not None and re.fullmatch(r"[0-9a-f]{40}", str(identity["commit"])):
+        return str(identity["commit"])
     completed = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
                                capture_output=True, text=True, timeout=30, check=False)
     value = completed.stdout.strip()
@@ -562,6 +572,9 @@ def main(kind: str, argv: list[str]) -> int:
     if kind == "inventory":
         parser.add_argument("--cloudflare-export", type=Path)
     args = parser.parse_args(argv)
+    # A stop from outside reaches a running word as Ctrl-C does, so a run records itself
+    # interrupted in its phase (MigrationTool.run) instead of being left in it.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     ledger = None
     try:

@@ -555,3 +555,44 @@ def test_the_production_words_answer_a_refused_release(monkeypatch):
     assert status == 1 and result == {
         "ok": False, "code": "POLICY_UNRESOLVED", "reasonKey": "credential-not-released"}
     assert asked == ["platform"]
+
+
+# --- 3. a stopped process leaves its run interrupted, not stuck in its phase ------------------
+
+
+class StoppedGate(Gate):
+    """Passes the start, then the person presses Ctrl-C at the first boundary."""
+
+    def read(self):
+        self.reads += 1
+        if self.reads > 1:
+            raise KeyboardInterrupt
+        return SimpleNamespace(passed=True, reason="isolation-passed", checked_at=None)
+
+
+def test_a_stopped_dry_run_is_left_interrupted_so_it_can_be_abandoned(tmp_path, realm, clock):
+    stopped = Stage(tmp_path, realm, clock, StoppedGate())
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            stopped.confirmed("dry-run", {})
+        [run] = stopped.runs.ledger.records("migration-run")
+        assert run["state"] == "interrupted" and run["interruptedPhase"] == "preparing"
+        abandoned = stopped.words.run("abandon", {"runId": run["runId"]})
+        assert abandoned["state"] == "failed" and abandoned["reason"] == "abandoned"
+    finally:
+        stopped.ledger.close()
+
+
+# --- 4. the tool's commit -----------------------------------------------------------------------
+
+
+def test_the_tool_commit_is_read_from_an_installed_release_identity(tmp_path):
+    from docsuri_ops.release import RELEASE_IDENTITY
+
+    commit = "e5bbe4504e9278e10d1c2627d25d22f92b0562bf"
+    (tmp_path / RELEASE_IDENTITY).write_text(json.dumps({"tag": "v2.0.5", "commit": commit}))
+    assert words._commit(tmp_path) == commit
+
+
+def test_the_tool_commit_is_zeros_without_an_identity_or_a_checkout(tmp_path):
+    assert words._commit(tmp_path) == "0" * 40
