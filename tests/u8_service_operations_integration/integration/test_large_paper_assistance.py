@@ -161,7 +161,7 @@ def test_the_production_rule_refuses_what_it_cannot_cite():
     repeated = [{"anchor": "a", "section": "S", "text": "one", "textHash": "x"},
                 {"anchor": "a", "section": "S", "text": "two", "textHash": "y"}]
     assert definitions_for({"content": {"chunks": repeated}}) is None
-    assert definitions_for({"content": {"chunks": [chunk(i) for i in range(201)]}}) is None
+    assert definitions_for({"content": {"chunks": list(map(chunk, range(MAX_CHUNKS + 1)))}}) is None
     assert definitions_for({"content": {}}) is None
 
 
