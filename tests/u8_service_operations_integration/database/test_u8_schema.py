@@ -431,8 +431,8 @@ def test_the_account_mail_outbox_tables(login, connect):
     assert {file: role for role, file in u8_migrations.migrations()}[OUTBOX_FILE] == "accounts"
     assert owned == [OUTBOX_FILE]
     origins = [file for _, file in u8_migrations.U8_FILES]
-    # Only the connection-owner read (your answer of 2026-11-11) follows the outbox.
-    assert origins[origins.index(OUTBOX_FILE) + 1:] == [OWNER_READ_FILE]
+    # Only the connection-owner read (your answer of 2026-11-11) and 12-17's batches follow.
+    assert origins[origins.index(OUTBOX_FILE) + 1:] == [OWNER_READ_FILE, BATCHES_FILE]
     assert origins.index("ops/src/docsuri_ops/u8_observation_drops.sql") < origins.index(
         OUTBOX_FILE)
     assert OUTBOX_FILE in chain_files_of("service-operations")
@@ -814,6 +814,9 @@ def test_a_migrated_realm_holds_its_cursor_key(realm, runner):
 # 10. A paper's chunks written in batches (your decision of 2026-12-17) -------------------
 
 
+BATCHES_FILE = "backend/modules/corpus/u8_projection_batches.sql"
+
+
 def test_each_batch_appends_its_words_and_an_unfinished_version_is_recorded(connect):
     """`u8_projection_batches.sql`: each INSERT statement adds its own chunks' words to
     the version-wide vector, which then equals the words of all its chunks in order, as
@@ -865,3 +868,7 @@ def test_each_batch_appends_its_words_and_an_unfinished_version_is_recorded(conn
         with connect(owner) as other:
             refused(other, psycopg.errors.InsufficientPrivilege,
                     "SELECT count(*) FROM corpus.import_progress")
+    from backend import u8_migrations
+
+    assert u8_migrations.chain_files().count(BATCHES_FILE) == 1
+    assert u8_migrations.U8_FILES[-1] == ("corpus", BATCHES_FILE)
