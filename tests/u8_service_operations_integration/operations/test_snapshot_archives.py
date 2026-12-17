@@ -85,7 +85,8 @@ def test_a_snapshot_records_each_parts_size(tmp_path, clock):
     def dump(kind, record_id, decided):
         calls.append(("dump", kind))
         return {"location": f"archives/{record_id}-database.archive", "sha256": "a" * 64,
-                "size": 1024, "databaseBytes": 1048576, "integrity": "passed"}
+                "size": 1024, "databaseBytes": 1048576, "integrity": "passed",
+                "docModelRefs": ["s3://v1-bucket/doc-model/b/v1.json"]}
 
     def stream(header, payload):
         calls.append(("stream", header["part"]))
@@ -96,13 +97,22 @@ def test_a_snapshot_records_each_parts_size(tmp_path, clock):
     ledger = rf.open_ledger(tmp_path, clock)
     try:
         copies = RetainedCopies(ledger, SYNTHETIC_OPERATIONS, clock=clock)
-        snapshot = Snapshot(copies, dump=dump, stream=stream, index=lambda: [{"id": 1}],
-                            objects=lambda: {"doc-model/a.json": b"{}"},
-                            evidence=tmp_path / "evidence")
+        asked: list = []
+
+        def objects(wanted):
+            asked.append(set(wanted))
+            return {"doc-model/b/v1.json": b"{}"}
+
+        snapshot = Snapshot(copies, dump=dump, stream=stream,
+                            index=lambda: [{"id": 1, "paperId": "a", "version": 2}],
+                            objects=objects, evidence=tmp_path / "evidence")
         record = snapshot.record("dry-run-snapshot", "run-fixture")
         taken = snapshot.take(record)
         assert calls == [("dump", "dry-run-snapshot"), ("stream", "index"),
                          ("stream", "objects")]
+        # Only the models the import can read: the agent's references and the index's
+        # own pairs (L1-37 as revised on 2026-12-16).
+        assert asked == [{"doc-model/b/v1.json", "doc-model/a/v2.json"}]
         assert taken["partSizes"] == {"database": 1024, "index": 2048, "objects": 4096}
         assert taken["sourceDatabaseBytes"] == 1048576
         parts = snapshot.verified_parts(taken)  # its checksum is unchanged
@@ -141,3 +151,58 @@ def test_identities_refuse_values_outside_their_bounds():
     with pytest.raises(ValueError):
         identities.target_id(kind, "")
     assert identities.target_id(kind, "1") == identities.target_id(kind, "1")
+
+
+def test_the_models_the_import_can_read_are_the_references_and_the_index_pairs():
+    """L1-37 as revised on 2026-12-16: the copy holds the models v1's paper versions name
+    and each public index pair's default model, nothing else."""
+    from backend.modules.operations.migration.v1_source import model_keys
+
+    keys = model_keys(["s3://v1-bucket/doc-model/x/v3.json", "doc-model/y/v1.json", "s3://b"],
+                      [{"paperId": "p", "version": 1}, {"paperId": "p", "version": 1},
+                       {"paperId": "userdoc:u", "version": 1}, {"paperId": "q"},
+                       {"paperId": "r", "version": 0}])
+    assert keys == {"doc-model/x/v3.json", "doc-model/y/v1.json", "doc-model/p/v1.json"}
+
+
+def test_the_bucket_reader_copies_only_wanted_public_models_and_lists_the_rest():
+    """An orphan model, a private document's model and an upload are listed and never
+    read, even when a reference names them; the wanted public model is copied."""
+    import io
+
+    from backend.modules.operations.migration.v1_source import LISTING_MEMBER, split_listing
+    from docsuri_ops.migration.snapshot import BucketObjects
+
+    stored = {"doc-model/p/v1.json": b"{}", "doc-model/orphan/v1.json": b"{}",
+              "doc-model/userdoc:0123/v1.json": b"{}", "uploads/evidence/a/b/c.pdf": b"%PDF"}
+
+    class Store:
+        def __init__(self):
+            self.asked: list[str] = []
+
+        def list_objects_v2(self, **options):
+            return {"Contents": [{"Key": key, "Size": len(body), "ETag": '"e"'}
+                                 for key, body in stored.items()], "IsTruncated": False}
+
+        def get_object(self, *, Bucket, Key):
+            self.asked.append(Key)
+            return {"Body": io.BytesIO(stored[Key])}
+
+    store = Store()
+    read = BucketObjects(store, "v1-bucket")(
+        {"doc-model/p/v1.json", "doc-model/userdoc:0123/v1.json", "uploads/evidence/a/b/c.pdf",
+         "doc-model/missing/v1.json"})
+    assert store.asked == ["doc-model/p/v1.json"]
+    assert set(read) == {"doc-model/p/v1.json", LISTING_MEMBER}
+    assert {item["key"] for item in split_listing(read[LISTING_MEMBER])} == set(stored)
+
+
+@pytest.mark.parametrize("receipt", [{}, {"docModelRefs": "doc-model/a/v1.json"},
+                                     {"docModelRefs": [1]}],
+                         ids=["missing", "not-a-list", "not-text"])
+def test_a_dump_receipt_without_its_references_is_refused(receipt):
+    from docsuri_ops.migration.snapshot import SnapshotRefused, _references
+
+    with pytest.raises(SnapshotRefused) as refused:
+        _references(receipt)
+    assert refused.value.reason == "v1-references-refused"

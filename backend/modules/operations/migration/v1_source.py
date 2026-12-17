@@ -146,6 +146,45 @@ def upload_source_id(key: str) -> str:
     return "upload:" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def object_key(ref: str) -> str:
+    """An object's key in the snapshot: v1's `s3://<bucket>/<key>` reference without its
+    bucket."""
+    if ref.startswith("s3://"):
+        parts = ref.split("/", 3)
+        return parts[3] if len(parts) == 4 else ""
+    return ref
+
+
+def index_pairs(documents: Iterable[Mapping]) -> set[tuple[str, int]]:
+    """The index documents' (`paperId`, `version`) pairs that name a public paper: a
+    non-empty paper id outside v1's private namespace, and a version of at least 1."""
+    pairs = set()
+    for document in documents:
+        paper_id, version = document.get("paperId"), document.get("version")
+        if (isinstance(paper_id, str) and paper_id
+                and not paper_id.startswith(PRIVATE_PAPER_ID_PREFIX)
+                and type(version) is int and version >= 1):
+            pairs.add((paper_id, version))
+    return pairs
+
+
+def default_model_key(paper_id: str, version: int) -> str:
+    """Where v1's writer stores a public paper version's document model."""
+    return f"{DOCMODEL_PREFIX}{paper_id}/v{version}.json"
+
+
+def model_keys(references: Iterable[str], documents: Iterable[Mapping]) -> frozenset[str]:
+    """Every object key `V1Source.document` can be asked for (L1-37 as revised on
+    2026-12-16): the key of each `doc_model_ref` v1's paper versions hold, and the default
+    key of each index pair. The snapshot copies the bodies of these alone; every other
+    object, orphans included, is only listed."""
+    keys = {object_key(ref) for ref in references}
+    keys.update(default_model_key(paper_id, version)
+                for paper_id, version in index_pairs(documents))
+    keys.discard("")
+    return frozenset(keys)
+
+
 def _aware(moment: dt.datetime | None) -> dt.datetime:
     """v1 keeps some times without a zone; they are UTC."""
     if moment is None:
@@ -250,21 +289,12 @@ class V1Source:
             if pair not in papers:
                 paper_id, version = pair
                 papers[pair] = V1Paper(paper_id, version,
-                                       f"{DOCMODEL_PREFIX}{paper_id}/v{version}.json",
+                                       default_model_key(paper_id, version),
                                        INDEX_ONLY, figures.get(pair, 0))
         return [papers[pair] for pair in sorted(papers)]
 
     def _index_pairs(self) -> set[tuple[str, int]]:
-        """The index documents' (`paperId`, `version`) pairs that name a public paper: a
-        non-empty paper id outside v1's private namespace, and a version of at least 1."""
-        pairs = set()
-        for document in self.index_documents:
-            paper_id, version = document.get("paperId"), document.get("version")
-            if (isinstance(paper_id, str) and paper_id
-                    and not paper_id.startswith(PRIVATE_PAPER_ID_PREFIX)
-                    and type(version) is int and version >= 1):
-                pairs.add((paper_id, version))
-        return pairs
+        return index_pairs(self.index_documents)
 
     def saved(self) -> list[V1Saved]:
         return [
@@ -291,14 +321,7 @@ class V1Source:
             and document.get("vector") for document in self.index_documents
         )
 
-    @staticmethod
-    def object_key(ref: str) -> str:
-        """An object's key in the snapshot: v1's `s3://<bucket>/<key>` reference without
-        its bucket."""
-        if ref.startswith("s3://"):
-            parts = ref.split("/", 3)
-            return parts[3] if len(parts) == 4 else ""
-        return ref
+    object_key = staticmethod(object_key)
 
     def document(self, ref: str | None) -> dict | None:
         if not ref:
