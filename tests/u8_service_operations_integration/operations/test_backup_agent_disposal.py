@@ -165,9 +165,14 @@ def test_a_dry_run_snapshot_and_a_rehearsal_set_go_on_their_events(rig):
     write(rig.context.folder, replace(rig.config, v1_database="docsuri",
                                       v1_login=Login("127.0.0.1", 15510, "docsuri_v1_reader",
                                                      "v1-login")))
+    rig.tools.refs = ["s3://v1-bucket/doc-model/2101.00001/v1.json"]
     status, snapshot, _ = af.invoke(rig, "snapshot", {"kind": "dry-run-snapshot",
                                                       "recordId": str(uuid4())})
     assert status == 0 and snapshot["copyKind"] == "dry-run-snapshot"
+    # The references are read from the database it dumped, after the dump (L1-37).
+    assert snapshot["docModelRefs"] == ["s3://v1-bucket/doc-model/2101.00001/v1.json"]
+    assert [call for call in rig.tools.calls if call[0] in ("dump", "doc-model-refs")] == [
+        ("dump", "docsuri"), ("doc-model-refs", "docsuri")]
     rehearsal = af.backed_up(rig, "docsuri_u8_rehearsal_0123456789ab")
     assert af.invoke(rig, "dispose-event", {"path": snapshot["location"],
                                             "event": "rehearsal-database-removed"})[1][

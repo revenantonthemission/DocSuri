@@ -47,6 +47,7 @@ from backend.modules.operations.migration_records import MigrationRuns
 from backend.modules.operations.retained_copies import RetainedCopies, is_open
 
 from docsuri_ops.backup_agent.archives import ArchiveRefused, unpack_bytes
+from docsuri_ops.u8_platform.drivers import DriverRefused
 from docsuri_ops.u8_platform.u8_protocols import database_limit_reason
 
 from .disk_guard import CRITICAL, LOW, DiskGuard, DiskStopped
@@ -207,10 +208,12 @@ class MigrationTool:
                 # `abandon` can take it, instead of staying in a phase no process drives.
                 self.runs.interrupt(run_id, phase)
                 raise
-            except (OperationsError, SnapshotRefused, ArchiveRefused, ValueError,
-                    RuntimeError, psycopg.Error) as error:
+            except (OperationsError, SnapshotRefused, ArchiveRefused, DriverRefused,
+                    ValueError, RuntimeError, psycopg.Error) as error:
                 # Any other database error fails the run through `fail()`, which disposes
-                # its copies (Step 68(h), addition 4).
+                # its copies (Step 68(h), addition 4). A fixed program's refusal (the
+                # agent's `snapshot-stream` among them) fails it too, instead of leaving
+                # it in a phase no process drives.
                 return self.fail(run_id, _reason(error))
 
     def _prepare(self, run: dict) -> None:

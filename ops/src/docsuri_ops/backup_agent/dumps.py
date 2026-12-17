@@ -80,6 +80,17 @@ _TABLES = (
     "AND n.nspname NOT LIKE 'pg\\_toast%'"
 )
 
+# The document models v1's paper versions name (L1-37 as revised on 2026-12-16): the
+# migration copies the bodies of these, and of the index's own pairs, and only lists the
+# rest of the bucket. Read from the same database the snapshot dumped, after the dump.
+V1_PAPER_VERSIONS = "public.paper_version_state"
+_DOC_MODEL_REFS = (
+    "SELECT DISTINCT doc_model_ref FROM public.paper_version_state "
+    "WHERE doc_model_ref IS NOT NULL ORDER BY 1 LIMIT %s"
+)
+MAX_DOC_MODEL_REFS = 100_000
+MAX_DOC_MODEL_REF = 1024
+
 
 def _never() -> str | None:
     return None
@@ -300,6 +311,19 @@ class PgTools:
         with self.connect(database) as conn:
             return {row[0] for row in conn.execute(_TABLES).fetchall()}
 
+    def doc_model_refs(self, database: str) -> list[str]:
+        """The distinct document-model references v1's paper versions hold, sorted; none
+        when the table is absent. Past `MAX_DOC_MODEL_REFS`, or a reference longer than
+        `MAX_DOC_MODEL_REF`, the snapshot is refused."""
+        with self.connect(database) as conn:
+            if conn.execute("SELECT to_regclass(%s)", (V1_PAPER_VERSIONS,)).fetchone()[0] is None:
+                return []
+            rows = conn.execute(_DOC_MODEL_REFS, (MAX_DOC_MODEL_REFS + 1,)).fetchall()
+        refs = [str(row[0]) for row in rows]
+        if len(refs) > MAX_DOC_MODEL_REFS or any(len(ref) > MAX_DOC_MODEL_REF for ref in refs):
+            raise AgentRefused("v1-references-exceed-their-bound")
+        return refs
+
     def incarnation(self, database: str) -> str | None:
         """The database's incarnation: its name and its oid, so a recreated database
         is a new incarnation."""
@@ -503,6 +527,8 @@ class Databases:
         # Where the dump read v1 from, for the caller to check against the address it
         # names (the production migration platform).
         receipt["source"] = v1_source(self.config)
+        # The document models the copy needs, beside the index's own pairs (L1-37).
+        receipt["docModelRefs"] = self.v1_tools.doc_model_refs(self.config.v1_database)
         return receipt
 
     def verify(self, scratch: str, set_kind: str, catalogue, record_id: str | None = None) -> dict:

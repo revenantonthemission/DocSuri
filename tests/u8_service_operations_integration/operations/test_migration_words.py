@@ -583,6 +583,33 @@ def test_a_stopped_dry_run_is_left_interrupted_so_it_can_be_abandoned(tmp_path, 
         stopped.ledger.close()
 
 
+class RefusingGate(Gate):
+    """Passes the start, then a fixed program refuses (the agent's `snapshot-stream`
+    answering `input-too-large`, as on 2026-12-16)."""
+
+    def read(self):
+        from docsuri_ops.u8_platform.drivers import DriverRefused
+
+        self.reads += 1
+        if self.reads > 1:
+            raise DriverRefused("input-too-large")
+        return SimpleNamespace(passed=True, reason="isolation-passed", checked_at=None)
+
+
+def test_a_fixed_programs_refusal_fails_the_run_instead_of_leaving_it_in_its_phase(
+        tmp_path, realm, clock):
+    refused = Stage(tmp_path, realm, clock, RefusingGate())
+    try:
+        result = refused.confirmed("dry-run", {})
+        assert result["state"] == "failed" and result["reason"] == "input-too-large"
+        [run] = refused.runs.ledger.records("migration-run")
+        assert run["state"] == "failed"
+        # Nothing is active, so the next dry run is not refused `run-active`.
+        assert refused.words.run("dry-run", {})["state"] == "shown"
+    finally:
+        refused.ledger.close()
+
+
 # --- 4. the tool's commit -----------------------------------------------------------------------
 
 
