@@ -3,13 +3,13 @@
 
 U3 offers assistance only for a paper of at most 256 chunks with no repeated anchor
 (`u3_catalog.definitions_for`), and the worker's payload accepts only the same
-(`payload.selected_sections`). Production publishes papers of up to 200 chunks (lowered
-by your decision of 2026-11-08, L1-74, and measured again by your answer of 2026-11-09,
-L1-81, provisional until the first dry run), and
+(`payload.selected_sections`). Production publishes papers of up to 800 chunks (written
+in batches by your decision of 2026-12-17, "Split the write, remove the limit", which
+replaces L1-74's lowered limit and L1-81's N = 200), and
 splits a block over 8 KB into pieces that keep the block's anchor with a piece number
 (`corpus/limits.py`). Here, in production only:
 
-- assistance accepts up to 200 chunks per paper;
+- assistance accepts up to 800 chunks per paper;
 - the split pieces of one block are one unit (`blocks`): offered, selected and cited as
   that block, with the block's anchor, so each citation leads to the block;
 - a selection stays inside the payload's 7,000-byte allocation: units are taken whole in
@@ -30,7 +30,7 @@ from backend.modules.corpus.limits import PRODUCTION_LIMITS
 from backend.modules.summarization.payload import SelectionRule
 from backend.modules.summarization.requests import AssistanceCatalog
 
-MAX_CHUNKS = PRODUCTION_LIMITS.max_chunks  # 200 (L1-74, L1-81; provisional until the first dry run)
+MAX_CHUNKS = PRODUCTION_LIMITS.max_chunks  # 800 (your decision of 2026-12-17)
 SELECTION_BYTES = 7000  # the payload's context allocation (`payload.selected_sections`)
 SUMMARY_UNITS, TRANSLATION_UNITS = 8, 1
 MIN_SPAN_BYTES = 200

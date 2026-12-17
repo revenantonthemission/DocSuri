@@ -228,6 +228,10 @@ U8_FILES: tuple[tuple[str, str], ...] = (
     # ApprovedExport's definer function answering a Notion connection's owning account,
     # executable by ServiceOperations' login alone, for ProviderActivation's recipients.
     ("export", "backend/modules/export/u8_export_connection_owner.sql"),
+    # By your decision of 2026-12-17 ("Split the write, remove the limit"): an imported
+    # paper's chunks are written in batches, the version-wide words vector appended to by
+    # each batch, and a version whose batches are not all written recorded until it is.
+    ("corpus", "backend/modules/corpus/u8_projection_batches.sql"),
 )
 
 CHAIN: tuple[tuple[str, str], ...] = BASE + U1_AMENDMENTS + U2_CHAIN + LATER_UNITS + U8_FILES

@@ -1890,7 +1890,7 @@ def migrate(path: Path, *, base_only: bool = False) -> dict:
 # and `migrate`.
 
 REALM_PRIVILEGES = "scripts/u8_realm_privileges.txt"
-REALM_PRIVILEGES_SHA256 = "e51272c701c15ba0b176b5217b158e9adf3eb0a4de55b5b464e98f3bc4554351"
+REALM_PRIVILEGES_SHA256 = "16fad536bb65faf76dae67112b06d110a46a93e44aed4a833c7730d6c68c48e9"
 COVERED_PREFIXES = ("docsuri_", "platform_control_")
 PLATFORM_SCHEMAS = ("platform_control", "public")
 PRIVILEGE_DATABASES = (DATABASE, TEMPLATE_DATABASE, PLATFORM_DATABASE)

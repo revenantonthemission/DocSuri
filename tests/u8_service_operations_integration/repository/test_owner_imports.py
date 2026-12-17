@@ -233,11 +233,11 @@ def test_the_import_bound_is_the_chunk_limit(transactions, connect):
     """One value bounds both the conversion and the write (L1-74, Step 50(h)): the
     import refuses N + 1 chunks before any write. `convert()` refuses an oversized paper
     first, so no other test reaches this bound."""
-    assert IMPORT_MAX_CHUNKS == PRODUCTION_LIMITS.max_chunks == 200
+    assert IMPORT_MAX_CHUNKS == PRODUCTION_LIMITS.max_chunks == 800
     token = secrets.token_hex(4)
     paper, version, _ = paper_source(token)
     chunks = [{"anchor": f"b{index}", "section": "body", "text": f"chunk {index}"}
-              for index in range(201)]
+              for index in range(IMPORT_MAX_CHUNKS + 1)]
     with pytest.raises(ValueError, match="^projection allocation exceeded$"):
         CorpusImports(transactions).import_paper(
             paper=paper, version=version, chunks=chunks, private_path="synthetic-import",
@@ -503,5 +503,154 @@ def test_a_paper_over_one_limit_is_counted_under_that_limit(realm, transactions,
             execution.ImportOutcome.model_validate(outcome)
             again(refused, outcome)
     finally:
+        for name in sorted(listed(files) - before):
+            files.erase(name)
+
+
+# 6. A paper's chunks written in batches (the person's decision of 2026-12-17) ------------
+
+
+BATCHED = 2 * 100 + 7  # three batches: two of `IMPORT_BATCH_CHUNKS` and one of seven
+
+
+def batched_source(token: str) -> tuple[dict, dict, list[dict]]:
+    paper, version, _ = paper_source(token)
+    rng = random.Random(token)
+    chunks = [{"anchor": f"b{index}", "section": "body", "text": f"chunk {index} word{index}",
+               "embedding": [rng.uniform(-1, 1) for _ in range(1024)]}
+              for index in range(BATCHED)]
+    return paper, version, chunks
+
+
+def version_state(connect, version: str) -> dict:
+    """The version's eligibility, its unfinished record, its chunks, and whether its
+    version-wide words equal the words of all its chunks in order."""
+    with connect("corpus") as conn:
+        return conn.execute(
+            "SELECT v.eligible,(SELECT chunk_count FROM corpus.import_progress "
+            "WHERE version_id=v.id) AS unfinished,(SELECT count(*) FROM corpus.projection "
+            "WHERE version_id=v.id) AS chunks,v.lexical_all IS NOT DISTINCT FROM "
+            "(SELECT to_tsvector('simple',string_agg(text_content,' ' ORDER BY ordinal)) "
+            "FROM corpus.projection WHERE version_id=v.id) AS words "
+            "FROM corpus.version v WHERE v.id=%s", (version,)).fetchone()
+
+
+def test_a_paper_over_one_batch_is_written_in_batches_and_made_eligible_last(
+        transactions, connect, created):
+    from backend.modules.corpus.repository import (
+        IMPORT_BATCH_CHUNKS,
+        import_batches,
+        paper_import_fields,
+    )
+
+    token = secrets.token_hex(4)
+    paper, version, chunks = batched_source(token)
+    assert IMPORT_BATCH_CHUNKS == 100
+    assert import_batches(chunks) == [(0, 100), (100, 200), (200, BATCHED)]
+    created["papers"].append((paper["id"], version["id"]))
+    imports = CorpusImports(transactions)
+    result = imports.import_paper(paper=paper, version=version, chunks=chunks,
+                                  private_path="synthetic-import",
+                                  provenance={"source": "v1-import"})
+    assert result == {"disposition": "imported", "storedDigest": stored_digest(
+        paper_import_fields(paper, version, chunks))}
+    assert version_state(connect, version["id"]) == {
+        "eligible": True, "unfinished": None, "chunks": BATCHED, "words": True}
+    again = imports.import_paper(paper=paper, version=version, chunks=chunks,
+                                 private_path="synthetic-import",
+                                 provenance={"source": "v1-import"})
+    assert again == {**result, "disposition": "unchanged"}
+
+
+def test_a_batch_the_time_limits_refuse_three_times_leaves_nothing_written(
+        transactions, connect, created):
+    from backend.transactions import DeadlineReached
+    from tests.u8_service_operations_integration import v1_flows as vf
+
+    token = secrets.token_hex(4)
+    paper, version, chunks = batched_source(token)
+    created["papers"].append((paper["id"], version["id"]))
+    calls = []
+
+    def after_the_first_batch() -> bool:
+        calls.append(len(calls))
+        return len(calls) > 1
+
+    imports = CorpusImports(transactions)
+    with vf.refusing(version["id"], "deadline", when=after_the_first_batch):
+        with pytest.raises(DeadlineReached):
+            imports.import_paper(paper=paper, version=version, chunks=chunks,
+                                 private_path="synthetic-import",
+                                 provenance={"source": "v1-import"})
+    # The first batch's own transaction committed; the second was tried three times;
+    # then the version this call made, its chunks and its paper were removed again.
+    assert len(calls) == 1 + 3
+    with connect("corpus") as conn:
+        counts = conn.execute(
+            "SELECT (SELECT count(*) FROM corpus.paper WHERE id=%s) AS papers,"
+            "(SELECT count(*) FROM corpus.version WHERE id=%s) AS versions,"
+            "(SELECT count(*) FROM corpus.projection WHERE version_id=%s) AS chunks,"
+            "(SELECT count(*) FROM corpus.import_progress WHERE version_id=%s) AS unfinished",
+            (paper["id"], version["id"], version["id"], version["id"])).fetchone()
+    assert counts == {"papers": 0, "versions": 0, "chunks": 0, "unfinished": 0}
+    assert imports.import_paper(paper=paper, version=version, chunks=chunks,
+                                private_path="synthetic-import",
+                                provenance={"source": "v1-import"}
+                                )["disposition"] == "imported"
+
+
+def test_an_interrupted_paper_stays_unfinished_and_the_next_import_carries_it_on(
+        realm, transactions, connect, created):
+    from backend.modules.corpus.repository import IMPORT_BATCH_CHUNKS
+    from tests.u8_service_operations_integration import v1_flows as vf
+
+    files = corpus_files(realm)
+    before = listed(files)
+    importer = measured_import(transactions, files)
+    token = secrets.token_hex(4)
+    source = v1_paper(token, blocks=BATCHED)
+    created["papers"].append((f"key:u8-time-{token}", source.version))
+    calls = []
+
+    def after_the_first_batch() -> bool:
+        calls.append(len(calls))
+        return len(calls) > 1
+
+    unfinished = {"eligible": False, "unfinished": BATCHED, "chunks": IMPORT_BATCH_CHUNKS,
+                  "words": True}
+    try:
+        # A stop from outside (Ctrl-C, SIGTERM) after the first batch: the version stays,
+        # ineligible and recorded, and so does the file it names.
+        with vf.refusing(source.version, KeyboardInterrupt(), when=after_the_first_batch):
+            with pytest.raises(KeyboardInterrupt):
+                importer.import_paper(source, re_embed=False)
+        assert version_state(connect, source.version) == unfinished
+        published = listed(files) - before
+        assert len(published) == 1
+        # Another version's content is refused, and leaves it as it was.
+        changed = v1_paper(token, document=vf.document(f"u8-{token}", 1, blocks=BATCHED - 1))
+        assert importer.import_paper(changed, re_embed=False)["reasonKey"] == (
+            "version-content-changed")
+        assert version_state(connect, source.version) == unfinished
+        # Carried on, and refused by the time limits three times: it stays unfinished,
+        # answered as the time limits' refusal, and keeps its file.
+        with vf.refusing(source.version, "deadline"):
+            outcome, measure = importer.import_measured(source, re_embed=False)
+        assert (outcome["disposition"], outcome["reasonKey"], measure) == (
+            "refused", TIME_REFUSED, None)
+        assert version_state(connect, source.version) == unfinished
+        assert listed(files) - before == published
+        # Carried on from its written chunks to the end, with the same file.
+        outcome, measure = importer.import_measured(source, re_embed=False)
+        assert outcome["disposition"] == "imported"
+        assert measure is not None and measure.chunks == BATCHED
+        assert version_state(connect, source.version) == {
+            "eligible": True, "unfinished": None, "chunks": BATCHED, "words": True}
+        assert listed(files) - before == published
+        assert importer.import_paper(source, re_embed=False)["disposition"] == "unchanged"
+    finally:
+        with connect("corpus") as conn:
+            conn.execute("DELETE FROM corpus.import_progress WHERE version_id=%s",
+                         (source.version,))
         for name in sorted(listed(files) - before):
             files.erase(name)

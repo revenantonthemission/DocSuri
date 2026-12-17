@@ -3,8 +3,8 @@
 
 On Step 12's production stand-in, with the real builders and a mock model transport:
 
-1. a paper at the chunk limit, 200 chunks (lowered from 2,000 by your decision of
-   2026-11-08, L1-74, and measured again by your answer of 2026-11-09, L1-81), is
+1. a paper at the chunk limit, 800 chunks (written in batches by your decision of
+   2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), is
    offered and assisted in production;
 2. a paper with split pieces is assisted, and its citations lead to the block;
 3. a synthetic realm still refuses above 256 chunks: the composed realm offers no
@@ -12,7 +12,7 @@ On Step 12's production stand-in, with the real builders and a mock model transp
 4. U3's lane passes with `.coveragerc.u3` unchanged (the lane's own run, and
    `operations/test_u3_scope.py`).
 
-The 200-chunk paper is loaded once per module, without vectors (assistance reads no
+The 800-chunk paper is loaded once per module, without vectors (assistance reads no
 embedding), so the file stays inside its half's 300 s bound.
 """
 
@@ -53,7 +53,7 @@ def chunk(index: int, text: str | None = None, **extra) -> dict:
             **extra}
 
 
-LARGE = [chunk(i) for i in range(200)]
+LARGE = [chunk(i) for i in range(800)]
 BIG_TEXT = ["Piece one of a long proof states the lemma and its conditions. " * 40,
             "Piece two applies the lemma to the bounded case in full detail. " * 40,
             "Piece three closes the argument and names the remaining case. " * 40]
@@ -111,13 +111,13 @@ def result_of(env, owner, job) -> dict:
     return json.loads(repository.result(owner, reference["resultId"]))
 
 
-# 1. A paper at the chunk limit (200) is offered and assisted in production ----------------
+# 1. A paper at the chunk limit (800) is offered and assisted in production ----------------
 
 
 def test_a_paper_at_the_chunk_limit_is_offered_and_assisted_in_production(env):
     owner = rf.member(env, "large")
     source = env.parts["paper-corpus"]["corpus_repository"].read(env.large["versionId"])
-    assert len(source["content"]["chunks"]) == MAX_CHUNKS == 200
+    assert len(source["content"]["chunks"]) == MAX_CHUNKS == 800
     options = env.parts["paper-corpus"]["assistance_rule"].catalog(source).options()
     assert [item["operation"] for item in options["options"]] == ["summary", "translation"]
     job, definition = assist(env, owner, env.large)
@@ -125,7 +125,7 @@ def test_a_paper_at_the_chunk_limit_is_offered_and_assisted_in_production(env):
     anchors = {item["anchor"] for item in definition["selectedSections"]}
     result = result_of(env, owner, job)
     assert result["citations"] and set(result["citations"]) <= anchors
-    # The worker's payload accepted all 200 chunks under production's rule.
+    # The worker's payload accepted all 800 chunks under production's rule.
     assert env.parts["paper-corpus"]["dispatch"].payloads.rule is PAYLOAD_RULE
 
 
@@ -161,7 +161,7 @@ def test_the_production_rule_refuses_what_it_cannot_cite():
     repeated = [{"anchor": "a", "section": "S", "text": "one", "textHash": "x"},
                 {"anchor": "a", "section": "S", "text": "two", "textHash": "y"}]
     assert definitions_for({"content": {"chunks": repeated}}) is None
-    assert definitions_for({"content": {"chunks": [chunk(i) for i in range(201)]}}) is None
+    assert definitions_for({"content": {"chunks": list(map(chunk, range(MAX_CHUNKS + 1)))}}) is None
     assert definitions_for({"content": {}}) is None
 
 
@@ -188,12 +188,12 @@ def test_a_synthetic_realm_still_refuses_a_257_chunk_paper(realm, transactions):
                   "textHash": _source(1)["content"]["chunks"][0]["textHash"]}]
     with pytest.raises(ValueError, match="finite allocation"):
         selected_sections(_source(257), selection)
-    # Production's rule takes a paper at its own limit, 200, now below the synthetic 256
-    # (L1-81); the refusals at 257 above stay.
-    assert selected_sections(_source(200), selection, max_chunks=PAYLOAD_RULE.max_chunks,
+    # Production's rule takes a paper at its own limit, 800, which the built 256 refuses,
+    # so this case fails whenever the payload seam falls back to the built limit.
+    assert selected_sections(_source(800), selection, max_chunks=PAYLOAD_RULE.max_chunks,
                              blocks=PAYLOAD_RULE.blocks)[0]["anchor"] == "p0"
-    # L1-81: production's rule refuses 201 chunks, which the built 256 would accept, so
-    # this case fails again whenever the payload seam falls back to the built limit.
+    # Production's rule refuses one past its limit (your decision of 2026-12-17), as the
+    # synthetic rule refuses 257 above.
     with pytest.raises(ValueError, match="finite allocation"):
-        selected_sections(_source(201), selection, max_chunks=PAYLOAD_RULE.max_chunks,
+        selected_sections(_source(801), selection, max_chunks=PAYLOAD_RULE.max_chunks,
                           blocks=PAYLOAD_RULE.blocks)

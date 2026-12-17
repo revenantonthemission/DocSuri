@@ -431,8 +431,8 @@ def test_the_account_mail_outbox_tables(login, connect):
     assert {file: role for role, file in u8_migrations.migrations()}[OUTBOX_FILE] == "accounts"
     assert owned == [OUTBOX_FILE]
     origins = [file for _, file in u8_migrations.U8_FILES]
-    # Only the connection-owner read (your answer of 2026-11-11) follows the outbox.
-    assert origins[origins.index(OUTBOX_FILE) + 1:] == [OWNER_READ_FILE]
+    # Only the connection-owner read (your answer of 2026-11-11) and 12-17's batches follow.
+    assert origins[origins.index(OUTBOX_FILE) + 1:] == [OWNER_READ_FILE, BATCHES_FILE]
     assert origins.index("ops/src/docsuri_ops/u8_observation_drops.sql") < origins.index(
         OUTBOX_FILE)
     assert OUTBOX_FILE in chain_files_of("service-operations")
@@ -504,7 +504,7 @@ def test_the_connection_owner_read_answers_one_owner_to_operations_alone(login, 
     assert u8_migrations.chain_files().count(OWNER_READ_FILE) == 1
     assert {file: role for role, file in u8_migrations.migrations()}[OWNER_READ_FILE] == (
         "export")
-    assert [file for _, file in u8_migrations.U8_FILES][-1] == OWNER_READ_FILE
+    assert [file for _, file in u8_migrations.U8_FILES][-2] == OWNER_READ_FILE  # then 12-17's
     assert OWNER_READ_FILE in chain_files_of("service-operations")
 
 
@@ -809,3 +809,66 @@ def test_a_migrated_realm_holds_its_cursor_key(realm, runner):
     assert info.st_uid == os.getuid()
     root_key = realm.root / "search-cursor.key"
     assert not (root_key.exists() or root_key.is_symlink())
+
+
+# 10. A paper's chunks written in batches (your decision of 2026-12-17) -------------------
+
+
+BATCHES_FILE = "backend/modules/corpus/u8_projection_batches.sql"
+
+
+def test_each_batch_appends_its_words_and_an_unfinished_version_is_recorded(connect):
+    """`u8_projection_batches.sql`: each INSERT statement adds its own chunks' words to
+    the version-wide vector, which then equals the words of all its chunks in order, as
+    one statement wrote them; updates and deletes still rebuild it. The unfinished
+    versions' record takes CorpusContent's login alone, which may read, add and remove a
+    row but never change one."""
+    texts = ["alpha harbor", "lantern beta", "harbor gamma", "delta alpha"]
+    with connect("corpus") as conn:
+        conn.execute(
+            "INSERT INTO corpus.paper(id,title,authors,metadata) VALUES('u8-batches-paper',"
+            "'synthetic','[]','{}')")
+        conn.execute(
+            "INSERT INTO corpus.version(id,paper_id,source_url,source_hash,version_label,"
+            "private_path,eligible,purpose,provenance,content) VALUES('u8-batches-v1',"
+            "'u8-batches-paper','https://example.invalid/p',%s,'v1','synthetic',false,"
+            "'local-research','{}','{}')", ("c" * 64,))
+        conn.execute("INSERT INTO corpus.import_progress(version_id,chunk_count) "
+                     "VALUES('u8-batches-v1',4)")
+        for first in (0, 2):  # two statements, as two batches write them
+            conn.execute(
+                "INSERT INTO corpus.projection(version_id,ordinal,content_hash,anchor,section,"
+                "text_content) VALUES ('u8-batches-v1',%s,%s,%s,'body',%s),"
+                "('u8-batches-v1',%s,%s,%s,'body',%s)",
+                (first, "d" * 64, f"a{first}", texts[first],
+                 first + 1, "e" * 64, f"a{first + 1}", texts[first + 1]))
+
+        def words(count: int) -> bool:
+            return conn.execute(
+                "SELECT lexical_all = to_tsvector('simple',%s) AS same FROM corpus.version "
+                "WHERE id='u8-batches-v1'", (" ".join(texts[:count]),)).fetchone()["same"]
+
+        assert words(4)
+        conn.execute("DELETE FROM corpus.projection WHERE version_id='u8-batches-v1' "
+                     "AND ordinal=3")
+        assert words(3)
+        assert conn.execute("SELECT chunk_count FROM corpus.import_progress WHERE "
+                            "version_id='u8-batches-v1'").fetchone() == {"chunk_count": 4}
+        refused(conn, psycopg.errors.InsufficientPrivilege,
+                "UPDATE corpus.import_progress SET chunk_count=5")
+        refused(conn, psycopg.errors.ForeignKeyViolation,
+                "INSERT INTO corpus.import_progress(version_id,chunk_count) "
+                "VALUES('u8-batches-none',1)")
+        refused(conn, psycopg.errors.CheckViolation,
+                "INSERT INTO corpus.import_progress(version_id,chunk_count) "
+                "VALUES('u8-batches-v1',0)")
+        conn.execute("DELETE FROM corpus.import_progress WHERE version_id='u8-batches-v1'")
+        conn.rollback()
+    for owner in ("discovery", "library", "operations"):
+        with connect(owner) as other:
+            refused(other, psycopg.errors.InsufficientPrivilege,
+                    "SELECT count(*) FROM corpus.import_progress")
+    from backend import u8_migrations
+
+    assert u8_migrations.chain_files().count(BATCHES_FILE) == 1
+    assert u8_migrations.U8_FILES[-1] == ("corpus", BATCHES_FILE)
