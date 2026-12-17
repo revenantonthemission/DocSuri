@@ -487,10 +487,11 @@ class CorpusImports:
             or known["published_on"] != paper.get("publishedOn")
         ):
             return outcome("refused", incoming, reason="paper-metadata-changed")
+        # The publication barrier above serializes every corpus writer, so the unfinished
+        # record is read without a row lock (which would take UPDATE, never granted on it).
         progress = conn.execute(
             "SELECT p.chunk_count,v.source_hash,v.content FROM corpus.import_progress p "
-            "JOIN corpus.version v ON v.id=p.version_id WHERE p.version_id=%s "
-            "FOR UPDATE OF p",
+            "JOIN corpus.version v ON v.id=p.version_id WHERE p.version_id=%s",
             (version["id"],),
         ).fetchone()
         if progress is not None:
@@ -548,8 +549,8 @@ class CorpusImports:
         def write(conn):
             conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
             progress = conn.execute(
-                "SELECT chunk_count FROM corpus.import_progress WHERE version_id=%s "
-                "FOR UPDATE", (version_id,),
+                "SELECT chunk_count FROM corpus.import_progress WHERE version_id=%s",
+                (version_id,),
             ).fetchone()
             written = conn.execute(
                 "SELECT count(*) AS count FROM corpus.projection WHERE version_id=%s",
@@ -602,8 +603,7 @@ class CorpusImports:
         def remove(conn):
             conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
             if conn.execute(
-                "SELECT 1 FROM corpus.import_progress WHERE version_id=%s FOR UPDATE",
-                (version_id,),
+                "SELECT 1 FROM corpus.import_progress WHERE version_id=%s", (version_id,),
             ).fetchone() is None:
                 return
             conn.execute("DELETE FROM corpus.projection WHERE version_id=%s", (version_id,))
