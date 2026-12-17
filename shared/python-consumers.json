@@ -3535,7 +3535,7 @@
     },
     {
       "file": "backend/modules/corpus/paper_import.py",
-      "sha256": "b1dbd8f87d3b33e111be77aa6bd1855caa4632d28418e86cd646f18428552222"
+      "sha256": "561e928ef770f5b87160668b7ce0fac0ddcab5e58e90f6043eee454e8cbd3127"
     },
     {
       "file": "backend/modules/corpus/source_parser.py",

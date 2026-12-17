@@ -218,6 +218,38 @@ def test_an_accepted_report_moves_the_cutover_and_a_rejected_one_does_not():
     assert result["state"] == "rejected" and "cutover" not in result and built == [1]
 
 
+def test_each_report_decision_is_one_the_platforms_decision_record_takes():
+    """`accept` and `reject` record "approved" and "declined", the only two decisions
+    `platform.decision.record` and the ledger's maintainer-approval take: v2.0.7's reject
+    passed "rejected" and was refused on the Mac with nothing recorded."""
+    from docsuri_ops.u8_platform.u8_protocols import PRECONDITIONS
+
+    decided = Decided()
+    accepted, _ = reported_tool()
+    words.MigrationWords(accepted, None, decided).run("accept", {"runId": "run-1",
+                                                                 "confirm": "0" * 64})
+    rejected, _ = reported_tool("rejected")
+    words.MigrationWords(rejected, None, decided).run("reject", {"runId": "run-2",
+                                                                 "confirm": "0" * 64})
+    assert decided.steps == [("dry-run-report", "approved"), ("dry-run-report", "declined")]
+    for step, decision in decided.steps:
+        PRECONDITIONS["platform.decision.record"](None, {
+            "step": step, "decision": decision, "subjectDigest": "a" * 64,
+            "subjectRef": "run-1"}, None)
+
+
+def test_a_rejection_is_shown_then_recorded_through_the_real_decisions(stage):
+    tool, _ = reported_tool("rejected")
+    migration = words.MigrationWords(tool, None, stage.words.in_person)
+    shown = migration.run("reject", {"runId": "run-2"})
+    assert shown["state"] == "shown" and shown["subject"]["decision"] == "declined"
+    assert stage.approvals() == []
+    result = migration.run("reject", {"runId": "run-2", "confirm": shown["digest"]})
+    assert result == {"runId": "run-2", "kind": "dry", "state": "rejected"}
+    [approval] = [item for item in stage.approvals() if item["step"] == "dry-run-report"]
+    assert approval["decision"] == "declined" and approval["subjectRef"] == "run-2"
+
+
 def test_accepting_a_run_whose_rehearsal_database_was_removed_is_refused_before_deciding():
     """A dry run whose target copy is disposed (a rollback or opening removed its
     database) cannot be accepted: the profile would name a database that does not exist.

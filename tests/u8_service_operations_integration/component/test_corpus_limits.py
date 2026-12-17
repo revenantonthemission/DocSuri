@@ -2,8 +2,8 @@
 
 Synthetic realms keep 20,000 elements, a depth of 128, 2 MiB of source and 256 chunks,
 and refuse a block over 8 KB. The production profile and the composed realm take 250,000
-elements, a depth of 256, 16 MiB and 200 chunks (lowered from 2,000 by your decision of
-2026-11-08, L1-74, and measured again by your answer of 2026-11-09, L1-81), and split a
+elements, a depth of 256, 16 MiB and 800 chunks (written in batches by your decision of
+2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), and split a
 block over 8 KB at sentence boundaries into pieces that keep its anchor. A source beyond the
 limits is refused with the migration's misfit reason `exceeds-v2-limit`.
 """
@@ -52,12 +52,12 @@ def test_each_synthetic_limit_refuses_what_production_accepts(body, synthetic_re
     assert isinstance(refused.value, ValueError)  # earlier realms' callers see ValueError
     if body.startswith("<p>x"):
         return  # one 2 MiB block: production accepts the bytes and splits it (test 2)
-    if body == PARAGRAPH * 257:
-        # 257 chunks: production's limit is now 200, below the synthetic 256 (L1-81), so
-        # production refuses this too. test_each_production_limit_refuses_past_its_value
-        # and test_a_paper_beyond_the_chunk_limit_is_refused_with_its_misfit_reason show
-        # production's limit at 200.
-        return
+    # 257 chunks: production's limit, 800 by your decision of 2026-12-17, is above the
+    # synthetic 256 again, so production accepts what the synthetic limits refuse here
+    # (L1-81's early return for N = 200 is gone).
+    # test_each_production_limit_refuses_past_its_value and
+    # test_a_paper_beyond_the_chunk_limit_is_refused_with_its_misfit_reason show
+    # production's limit at 800.
     _, chunks = parse(body, PRODUCTION_LIMITS)
     assert chunks
 
@@ -65,7 +65,7 @@ def test_each_synthetic_limit_refuses_what_production_accepts(body, synthetic_re
 @pytest.mark.parametrize("body", [
     "<div>" * 257 + PARAGRAPH,  # depth 257
     "<br>" * 250_001 + PARAGRAPH,  # 250,001 elements
-    PARAGRAPH * 201,  # 201 chunks
+    PARAGRAPH * 801,  # 801 chunks
 ], ids=["depth", "elements", "chunks"])
 def test_each_production_limit_refuses_past_its_value(body):
     with pytest.raises(CorpusLimitExceeded) as refused:
@@ -136,9 +136,9 @@ def record(chunks: int) -> dict:
 
 
 def test_a_paper_beyond_the_chunk_limit_is_refused_with_its_misfit_reason():
-    assert maintenance._normalize_source(record(200), PRODUCTION_LIMITS)["versionId"]
+    assert maintenance._normalize_source(record(800), PRODUCTION_LIMITS)["versionId"]
     with pytest.raises(CorpusLimitExceeded) as refused:
-        maintenance._normalize_source(record(201), PRODUCTION_LIMITS)
+        maintenance._normalize_source(record(801), PRODUCTION_LIMITS)
     assert refused.value.reason == "exceeds-v2-limit"
     with pytest.raises(CorpusLimitExceeded):
         maintenance._normalize_source(record(257), SYNTHETIC_LIMITS)
@@ -216,7 +216,7 @@ def test_the_production_corpus_composes_imports_the_pinned_embedder_and_the_real
     assert not key.exists() and not (root / "search-cursor.key").exists()
 
 
-# 5. Each production limit accepts its value (Step 55(a), with (f)'s N = 200) -------------------
+# 5. Each production limit accepts its value (Step 55(a), with (f)'s N = 800) -------------------
 
 SIXTEEN_MIB = 16 * 1024 * 1024
 
@@ -255,10 +255,10 @@ def test_each_production_limit_accepts_its_value():
     import time
     import warnings
 
-    # The literals, with the chunk limit at N = 200 (L1-74, L1-81).
+    # The literals, with the chunk limit at 800 (your decision of 2026-12-17).
     assert (PRODUCTION_LIMITS.max_elements, PRODUCTION_LIMITS.max_depth,
             PRODUCTION_LIMITS.max_source_bytes, PRODUCTION_LIMITS.max_chunks,
-            PRODUCTION_LIMITS.split_large_blocks) == (250_000, 256, 16_777_216, 200, True)
+            PRODUCTION_LIMITS.split_large_blocks) == (250_000, 256, 16_777_216, 800, True)
     assert (SYNTHETIC_LIMITS.max_elements, SYNTHETIC_LIMITS.max_depth,
             SYNTHETIC_LIMITS.max_source_bytes, SYNTHETIC_LIMITS.max_chunks,
             SYNTHETIC_LIMITS.split_large_blocks) == (20_000, 128, 2_097_152, 256, False)
@@ -284,9 +284,9 @@ def test_each_production_limit_accepts_its_value():
         assert not isinstance(value, Exception), (name, value)
         assert_the_paragraphs_chunk(*value)
 
-    # N paragraphs, N = 200 (Step 55(f)), each its own chunk.
-    model, chunks = parse(PARAGRAPH * 200, PRODUCTION_LIMITS)
-    assert [chunk["text"] for chunk in chunks] == ["Diagnostic."] * 200
+    # N paragraphs, N = 800 (Step 55(f), your decision of 2026-12-17), each its own chunk.
+    model, chunks = parse(PARAGRAPH * 800, PRODUCTION_LIMITS)
+    assert [chunk["text"] for chunk in chunks] == ["Diagnostic."] * 800
     blocks = {block["id"] for section in model["sections"] for block in section["blocks"]}
     assert {chunk["anchor"] for chunk in chunks} <= blocks
 
@@ -427,7 +427,7 @@ def test_the_import_records_each_limits_largest_value_and_refusals():
     empty = LimitRecord.of(PRODUCTION_LIMITS)
     assert empty.as_dict() == {
         "profile": "production",
-        "chunks": {"limit": 200, "checked": True, "largest": None, "refused": 0},
+        "chunks": {"limit": 800, "checked": True, "largest": None, "refused": 0},
         "sourceBytes": {"limit": 16_777_216, "checked": True, "largest": None, "refused": 0},
         "elements": {"limit": 250_000, "checked": False, "largest": None, "refused": 0},
         "depth": {"limit": 256, "checked": False, "largest": None, "refused": 0},
@@ -438,7 +438,7 @@ def test_the_import_records_each_limits_largest_value_and_refusals():
                     PaperMeasure(refused_by="chunks"), PaperMeasure(refused_by="sourceBytes")):
         records.append(records[-1].add(measure))
     final = records[-1].as_dict()
-    assert final["chunks"] == {"limit": 200, "checked": True, "largest": 5, "refused": 1}
+    assert final["chunks"] == {"limit": 800, "checked": True, "largest": 5, "refused": 1}
     assert final["sourceBytes"] == {"limit": 16_777_216, "checked": True, "largest": 700,
                                     "refused": 1}
     assert (final["elements"], final["depth"]) == (empty.as_dict()["elements"],
@@ -452,3 +452,47 @@ def test_the_import_records_each_limits_largest_value_and_refusals():
                                             "refused": 0}
     assert synthetic.add(PaperMeasure(refused_by="block")).as_dict()["block"]["refused"] == 1
     assert "block" not in empty.as_dict()
+
+
+# 6. A paper's chunks are written in batches (your decision of 2026-12-17) -------------------
+
+
+def test_a_papers_chunks_are_written_in_batches_of_bounded_count_and_text():
+    """At most 100 chunks and 512 KiB of text a batch, at least one chunk each, in
+    ordinal order, from any written prefix on: the largest real paper of the first dry
+    run (647 chunks) takes seven batches, and 800 blocks of 8 KB take thirteen."""
+    from backend.modules.corpus.repository import (
+        IMPORT_BATCH_CHUNKS,
+        IMPORT_BATCH_TEXT_BYTES,
+        IMPORT_MAX_CHUNKS,
+        import_batches,
+    )
+
+    def chunks(sizes):
+        return [{"text": "x" * size} for size in sizes]
+
+    def covers(ranges, start, total):
+        assert [first for first, _ in ranges] == [start, *[end for _, end in ranges[:-1]]]
+        assert ranges[-1][1] == total and all(first < end for first, end in ranges)
+
+    assert (IMPORT_BATCH_CHUNKS, IMPORT_BATCH_TEXT_BYTES) == (100, 512 * 1024)
+    assert IMPORT_MAX_CHUNKS == PRODUCTION_LIMITS.max_chunks == 800
+    real = chunks([2_926] * 647)
+    assert import_batches(real) == [(start, min(start + 100, 647))
+                                    for start in range(0, 647, 100)]
+    largest = chunks([BLOCK_BYTES] * IMPORT_MAX_CHUNKS)
+    ranges = import_batches(largest)
+    covers(ranges, 0, IMPORT_MAX_CHUNKS)
+    assert len(ranges) == 13 and {end - first for first, end in ranges[:-1]} == {64}
+    for first, end in ranges:
+        assert sum(len(chunk["text"]) for chunk in largest[first:end]) <= (
+            IMPORT_BATCH_TEXT_BYTES)
+    # A written prefix is carried on from, and the batches after it keep their bounds.
+    assert import_batches(real, 300) == [(300, 400), (400, 500), (500, 600), (600, 647)]
+    covers(import_batches(largest, 5), 5, IMPORT_MAX_CHUNKS)
+    assert import_batches(real, 647) == []
+    # A chunk over the text bound alone is a batch of its own; text counts in bytes.
+    assert import_batches(chunks([10, IMPORT_BATCH_TEXT_BYTES + 1, 10])) == [
+        (0, 1), (1, 2), (2, 3)]
+    wide = [{"text": "가" * (IMPORT_BATCH_TEXT_BYTES // 6)}] * 3  # 3 bytes a character
+    assert import_batches(wide) == [(0, 2), (2, 3)]

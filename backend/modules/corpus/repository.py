@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, date
 
+import psycopg
 from backend.artifacts import PrivateArtifacts
 from backend.modules.corpus.limits import PRODUCTION_LIMITS
 from backend.transactions import OwnerTransactions
@@ -315,12 +316,48 @@ class CorpusRepository:
 
 # --- A4: the paper import and its parity read (U8 plan Step 7; BR8.7, BR8.8) -----------
 
-# One value bounds both the conversion and the write: production's chunk limit, 200,
-# lowered by your decision of 2026-11-08 (L1-74) and measured again by your answer of
-# 2026-11-09 (L1-81), provisional until the first dry run.
+# One value bounds both the conversion and the write: production's chunk limit, 800,
+# by your decision of 2026-12-17 ("Split the write, remove the limit"), which replaces
+# L1-74's lowered limit and L1-81's N = 200 (`limits.py`).
 IMPORT_MAX_CHUNKS = PRODUCTION_LIMITS.max_chunks
 IMPORT_DIMENSIONS = 1024
+# A version's chunks are written in batches, each in a transaction of its own under the
+# owner's 3 s statement and 5 s transaction bounds: at most 100 chunks and 512 KiB of
+# text a batch (measured 2026-12-17 on a slower machine than the Mac mini, beside 60,000
+# stored vectors: a batch of 100 real-size chunks, or of 64 blocks of 8 KB, took at most
+# 1.5 s). A batch the database's time limits refuse is tried again, three times in all.
+IMPORT_BATCH_CHUNKS = 100
+IMPORT_BATCH_TEXT_BYTES = 512 * 1024
+IMPORT_BATCH_ATTEMPTS = 3
 IMPORT_MAX_PARITY_RECORDS = 100_000
+
+
+def import_batches(chunks: list[dict], start: int = 0) -> list[tuple[int, int]]:
+    """The `[start, end)` ordinal ranges the chunks from `start` on are written in: at
+    most `IMPORT_BATCH_CHUNKS` chunks and `IMPORT_BATCH_TEXT_BYTES` of text each, and at
+    least one chunk, so a single chunk over the bytes is a batch of its own."""
+    ranges, first, size = [], start, 0
+    for index in range(start, len(chunks)):
+        text = len(chunks[index]["text"].encode())
+        if index > first and (index - first == IMPORT_BATCH_CHUNKS
+                              or size + text > IMPORT_BATCH_TEXT_BYTES):
+            ranges.append((first, index))
+            first, size = index, 0
+        size += text
+    if first < len(chunks):
+        ranges.append((first, len(chunks)))
+    return ranges
+
+
+class ImportUnfinished(RuntimeError):
+    """A version whose batches stopped and which stays: carried on from an earlier call,
+    or made by this call and not removed again. It stays ineligible, recorded in
+    `corpus.import_progress`, and the next import of it carries on where it stopped. Its
+    file stays, since its version names it."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(f"import left unfinished: {type(cause).__name__}")
+        self.cause = cause
 
 
 def _research_vector(vector) -> str:
@@ -365,6 +402,14 @@ def paper_import_fields(paper: dict, version: dict, chunks: list[dict]) -> dict:
     }
 
 
+def _import_chunk(chunk: dict) -> list:
+    """One chunk's compared fields, as `paper_import_fields` compares them, with its
+    vector policy: a written chunk and the incoming one are the same chunk."""
+    embedding = chunk.get("embedding")
+    return [chunk["anchor"], chunk["section"], _sha(chunk["text"]),
+            None if embedding is None else _sha(list(embedding)), chunk.get("vectorPolicy")]
+
+
 def _check_paper_import(paper: dict, version: dict, chunks: list[dict]) -> None:
     if not isinstance(paper.get("id"), str) or not 1 <= len(paper["id"]) <= 160:
         raise ValueError("paper identity outside its bound")
@@ -398,59 +443,186 @@ class CorpusImports:
         self, *, paper: dict, version: dict, chunks: list[dict], private_path: str,
         provenance: dict,
     ) -> dict:
-        from backend.import_parity import decide, outcome, stored_digest
+        """The version written in batches (your decision of 2026-12-17): its paper and
+        its version, ineligible and recorded in `corpus.import_progress`, in one
+        transaction; its chunks in `import_batches`, a transaction each; then its
+        eligibility and the publication in the last. Until then no reader sees it, as
+        every reader asks for an eligible version. A batch that fails removes the version
+        this call made, and raises its error, as the one transaction's rollback did; a
+        version carried on from an earlier call, or one whose removal fails too, stays
+        unfinished: `ImportUnfinished`. A version an earlier call left unfinished is
+        carried on from its written chunks when they are the same."""
+        from backend.import_parity import outcome, stored_digest
 
         _check_paper_import(paper, version, chunks)
         incoming = stored_digest(paper_import_fields(paper, version, chunks))
+        begun = self.transactions.run("corpus", lambda conn: self._begin(
+            conn, paper, version, chunks, private_path, provenance, incoming))
+        if "disposition" in begun:
+            return begun
+        try:
+            for start, end in import_batches(chunks, begun["written"]):
+                self._write_batch(version, chunks, start, end)
+            self.transactions.run("corpus", lambda conn: self._complete(
+                conn, version, len(chunks)))
+        except Exception as error:
+            # A stop from outside (Ctrl-C) leaves the version unfinished and recorded.
+            if begun["made"] and self._remove(version["id"], begun["paperMade"]):
+                raise
+            raise ImportUnfinished(error) from error
+        return outcome("imported", incoming)
+
+    def _begin(self, conn, paper: dict, version: dict, chunks: list[dict], private_path: str,
+               provenance: dict, incoming: str) -> dict:
+        from backend.import_parity import decide, outcome
+
+        conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
+        known = conn.execute(
+            "SELECT title,authors,published_on FROM corpus.paper WHERE id=%s FOR UPDATE",
+            (paper["id"],),
+        ).fetchone()
+        if known and (
+            known["title"] != paper["title"]
+            or known["authors"] != list(paper["authors"])
+            or known["published_on"] != paper.get("publishedOn")
+        ):
+            return outcome("refused", incoming, reason="paper-metadata-changed")
+        # The publication barrier above serializes every corpus writer, so the unfinished
+        # record is read without a row lock (which would take UPDATE, never granted on it).
+        progress = conn.execute(
+            "SELECT p.chunk_count,v.source_hash,v.content FROM corpus.import_progress p "
+            "JOIN corpus.version v ON v.id=p.version_id WHERE p.version_id=%s",
+            (version["id"],),
+        ).fetchone()
+        if progress is not None:
+            # Left unfinished by an earlier call: carried on only if it is this version
+            # and its written chunks are this version's first ones.
+            written = self._written(conn, version["id"])
+            same = (progress["chunk_count"] == len(chunks)
+                    and progress["source_hash"] == version["sourceHash"]
+                    and progress["content"] == version["content"]
+                    and written == [_import_chunk(chunk) for chunk in chunks[:len(written)]])
+            if not same:
+                return outcome("refused", self._stored_digest(conn, version["id"]),
+                               reason="version-content-changed")
+            return {"written": len(written), "made": False, "paperMade": None}
+        existing = self._stored_digest(conn, version["id"])
+        if existing is not None:
+            if decide(existing, incoming) == "unchanged":
+                return outcome("unchanged", incoming)
+            return outcome("refused", existing, reason="version-content-changed")
+        if not known:
+            conn.execute(
+                "INSERT INTO corpus.paper(id,title,authors,published_on,metadata) "
+                "VALUES(%s,%s,%s,%s,%s)",
+                (paper["id"], paper["title"], Jsonb(list(paper["authors"])),
+                 paper.get("publishedOn"), Jsonb(paper.get("metadata") or {})),
+            )
+        conn.execute(
+            "INSERT INTO corpus.version(id,paper_id,source_url,source_hash,version_label,"
+            "private_path,eligible,purpose,provenance,content) VALUES(%s,%s,%s,%s,%s,%s,"
+            "false,'local-research',%s,%s)",
+            (version["id"], paper["id"], version["sourceUrl"], version["sourceHash"],
+             version["label"], private_path,
+             Jsonb(dict(provenance, importDigest=incoming)), Jsonb(version["content"])),
+        )
+        conn.execute(
+            "INSERT INTO corpus.import_progress(version_id,chunk_count) VALUES(%s,%s)",
+            (version["id"], len(chunks)),
+        )
+        return {"written": 0, "made": True, "paperMade": None if known else paper["id"]}
+
+    @staticmethod
+    def _written(conn, version_id: str) -> list[list]:
+        rows = conn.execute(
+            "SELECT anchor,section,text_content AS text,embedding,vector_policy "
+            "FROM corpus.projection WHERE version_id=%s ORDER BY ordinal",
+            (version_id,),
+        ).fetchall()
+        return [_import_chunk({**row, "vectorPolicy": row["vector_policy"]}) for row in rows]
+
+    def _write_batch(self, version: dict, chunks: list[dict], start: int, end: int) -> None:
+        from backend.transactions import DeadlineReached
+
+        version_id = version["id"]
 
         def write(conn):
             conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
-            known = conn.execute(
-                "SELECT title,authors,published_on FROM corpus.paper WHERE id=%s FOR UPDATE",
-                (paper["id"],),
+            progress = conn.execute(
+                "SELECT chunk_count FROM corpus.import_progress WHERE version_id=%s",
+                (version_id,),
             ).fetchone()
-            if known and (
-                known["title"] != paper["title"]
-                or known["authors"] != list(paper["authors"])
-                or known["published_on"] != paper.get("publishedOn")
-            ):
-                return outcome("refused", incoming, reason="paper-metadata-changed")
-            existing = self._stored_digest(conn, version["id"])
-            if existing is not None:
-                if decide(existing, incoming) == "unchanged":
-                    return outcome("unchanged", incoming)
-                return outcome("refused", existing, reason="version-content-changed")
-            if not known:
-                conn.execute(
-                    "INSERT INTO corpus.paper(id,title,authors,published_on,metadata) "
-                    "VALUES(%s,%s,%s,%s,%s)",
-                    (paper["id"], paper["title"], Jsonb(list(paper["authors"])),
-                     paper.get("publishedOn"), Jsonb(paper.get("metadata") or {})),
-                )
-            conn.execute(
-                "INSERT INTO corpus.version(id,paper_id,source_url,source_hash,version_label,"
-                "private_path,eligible,purpose,provenance,content) VALUES(%s,%s,%s,%s,%s,%s,"
-                "%s,'local-research',%s,%s)",
-                (version["id"], paper["id"], version["sourceUrl"], version["sourceHash"],
-                 version["label"], private_path, bool(version["eligible"]),
-                 Jsonb(dict(provenance, importDigest=incoming)), Jsonb(version["content"])),
-            )
-            # The version's chunks in one multi-row statement (one round trip, under the
+            written = conn.execute(
+                "SELECT count(*) AS count FROM corpus.projection WHERE version_id=%s",
+                (version_id,),
+            ).fetchone()["count"]
+            if progress is None or written != start:
+                raise ValueError("import batch out of its order")
+            # The batch's chunks in one multi-row statement (one round trip, under the
             # transaction's deadline), not one round trip per chunk.
-            if chunks:
-                rows = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s)"] * len(chunks))
-                conn.execute(
-                    "INSERT INTO corpus.projection(version_id,ordinal,content_hash,anchor,"
-                    "section,text_content,embedding,vector_policy) VALUES " + rows,
-                    [value for ordinal, chunk in enumerate(chunks) for value in (
-                        version["id"], ordinal, version["sourceHash"], chunk["anchor"],
-                        chunk["section"], chunk["text"], chunk.get("embedding"),
-                        chunk.get("vectorPolicy"))],
-                )
-            CorpusRepository._advance_publication(conn)
-            return outcome("imported", incoming)
+            rows = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s)"] * (end - start))
+            conn.execute(
+                "INSERT INTO corpus.projection(version_id,ordinal,content_hash,anchor,"
+                "section,text_content,embedding,vector_policy) VALUES " + rows,
+                [value for ordinal in range(start, end) for value in (
+                    version_id, ordinal, version["sourceHash"],
+                    chunks[ordinal]["anchor"], chunks[ordinal]["section"],
+                    chunks[ordinal]["text"], chunks[ordinal].get("embedding"),
+                    chunks[ordinal].get("vectorPolicy"))],
+            )
 
-        return self.transactions.run("corpus", write)
+        for attempt in range(1, IMPORT_BATCH_ATTEMPTS + 1):
+            try:
+                return self.transactions.run("corpus", write)
+            except (psycopg.errors.QueryCanceled, DeadlineReached):
+                if attempt == IMPORT_BATCH_ATTEMPTS:
+                    raise
+
+    def _complete(self, conn, version: dict, total: int) -> None:
+        conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
+        progress = conn.execute(
+            "DELETE FROM corpus.import_progress WHERE version_id=%s RETURNING chunk_count",
+            (version["id"],),
+        ).fetchone()
+        written = conn.execute(
+            "SELECT count(*) AS count FROM corpus.projection WHERE version_id=%s",
+            (version["id"],),
+        ).fetchone()["count"]
+        if progress is None or progress["chunk_count"] != total or written != total:
+            raise ValueError("import completed with chunks missing")
+        conn.execute("UPDATE corpus.version SET eligible=%s WHERE id=%s",
+                     (bool(version["eligible"]), version["id"]))
+        CorpusRepository._advance_publication(conn)
+
+    def _remove(self, version_id: str, paper_made: str | None) -> bool:
+        """What a failed call wrote, removed: its chunks, its progress, its version and,
+        if the call made it, its paper. A version no longer recorded as unfinished was
+        completed (a last commit whose answer was lost) and is left as it is. False if
+        the removal failed too."""
+
+        def remove(conn):
+            conn.execute("SELECT singleton FROM corpus.publication FOR UPDATE")
+            if conn.execute(
+                "SELECT 1 FROM corpus.import_progress WHERE version_id=%s", (version_id,),
+            ).fetchone() is None:
+                return
+            conn.execute("DELETE FROM corpus.projection WHERE version_id=%s", (version_id,))
+            conn.execute("DELETE FROM corpus.import_progress WHERE version_id=%s",
+                         (version_id,))
+            conn.execute("DELETE FROM corpus.version WHERE id=%s AND NOT eligible",
+                         (version_id,))
+            if paper_made:
+                conn.execute(
+                    "DELETE FROM corpus.paper p WHERE p.id=%s AND NOT EXISTS "
+                    "(SELECT 1 FROM corpus.version v WHERE v.paper_id=p.id)",
+                    (paper_made,),
+                )
+
+        try:
+            self.transactions.run("corpus", remove)
+        except Exception:  # noqa: BLE001 - the version stays unfinished, recorded
+            return False
+        return True
 
     @staticmethod
     def _stored_digest(conn, version_id: str) -> str | None:

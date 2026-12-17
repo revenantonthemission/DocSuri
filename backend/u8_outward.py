@@ -384,9 +384,9 @@ def production_corpus(ctx, *, runtime=None) -> dict:
         cursor_key=read_cursor_key(profile), embedder=embedder,
     )
     # Paper assistance at production's corpus limits (Step 23, "Fix it in U8"): up to
-    # 200 chunks per paper (lowered by your decision of 2026-11-08, L1-74, measured again
-    # by your answer of 2026-11-09, L1-81, provisional until the first dry run), a split
-    # block's pieces offered and cited as that block.
+    # 800 chunks per paper (written in batches by your decision of 2026-12-17, which
+    # replaces L1-74's lowered limit and L1-81's N = 200), a split block's pieces offered
+    # and cited as that block.
     ready = readiness_recorded(profile, "assistance")
     rule = ProductionAssistanceRule(ready)
     from .modules.plans.u8_usage import use_complete_usage

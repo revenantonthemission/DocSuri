@@ -1660,6 +1660,13 @@ TIME_REFUSAL_USES = (
     (T + "repository/test_owner_imports.py", 366, "vf.refusing(source.version, how)"),
     (T + "repository/test_owner_imports.py", 395, "vf.refusing(source.version, error)"),
     (T + "repository/test_owner_imports.py", 417, 'vf.refusing(source.version, "sleep"'),
+    # The batched writes (the person's decision of 2026-12-17): a later batch refused
+    # three times, a stop from outside after the first batch, and a carried-on import
+    # refused three times.
+    (T + "repository/test_owner_imports.py", 580, 'vf.refusing(version["id"], "deadline"'),
+    (T + "repository/test_owner_imports.py", 624,
+     "vf.refusing(source.version, KeyboardInterrupt()"),
+    (T + "repository/test_owner_imports.py", 637, 'vf.refusing(source.version, "deadline")'),
     (T + "integration/test_import_operations.py", 254, 'vf.refusing("arxiv:2101.00006@v1"'),
     (T + "integration/test_migration_run.py", 385, 'vf.refusing("arxiv:2101.00006@v1"'),
     (T + "integration/test_production_import_runner.py", 414,

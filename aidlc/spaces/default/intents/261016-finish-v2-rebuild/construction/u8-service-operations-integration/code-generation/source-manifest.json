@@ -695,6 +695,7 @@
     {"path": "tests/u8_service_operations_integration/operations/test_u8_coverage_reports.py"},
     {"path": "tests/u8_service_operations_integration/operations/test_u8_quality_floors.py"},
     {"path": "tests/u8_service_operations_integration/repository/test_largest_admitted_write.py"},
-    {"path": "tests/u8_service_operations_integration/required_items.py"}
+    {"path": "tests/u8_service_operations_integration/required_items.py"},
+    {"path": "backend/modules/corpus/u8_projection_batches.sql"}
   ]
 }

@@ -28,11 +28,14 @@ digest of the stored normalized fields. A version or a paper's metadata never ch
 once written: a changed one answers `refused`.
 
 - **Time limits** (`refused-by-database-time-limits`, U8 plan Step 68(h), L1-75): an import
-  whose own transaction the database's time limits refuse (the statement timeout's
+  whose own transactions the database's time limits refuse (the statement timeout's
   `QueryCanceled`, or the passed transaction deadline, `DeadlineReached`) answers
   `refused` with that reason, and the source file it published just before is erased, as
   is a `paper-metadata-changed` refusal's; a file reused from an existing version is
-  never erased. Every other database error still propagates.
+  never erased. Every other database error still propagates. Its chunks are written in
+  batches (your decision of 2026-12-17, `repository.import_batches`): a batch refused
+  three times removes the version again, and if that removal fails too, the version
+  stays unfinished and its file stays, for the next import to carry on.
 - **The measure** (Step 68(i), L1-79): `import_measured` answers the outcome with a
   `PaperMeasure`, the paper's chunk count and stored bytes when it landed, or the limit
   that refused it, which the migration adds to its run's `LimitRecord`. The outcome
@@ -51,7 +54,7 @@ from typing import Protocol
 import psycopg
 from backend.import_parity import outcome, stored_digest
 from backend.modules.corpus.limits import CorpusLimitExceeded, CorpusLimits
-from backend.modules.corpus.repository import CorpusImports
+from backend.modules.corpus.repository import CorpusImports, ImportUnfinished
 from backend.modules.corpus.source_parser import chunks_from_document
 from backend.transactions import DeadlineReached
 
@@ -249,10 +252,17 @@ class PaperImport:
                 provenance={"source": "v1-import", "sourceKey": source.source_key},
             )
         except (psycopg.errors.QueryCanceled, DeadlineReached):
-            # Refused inside CorpusContent's own transaction, before its commit: nothing
-            # was written, so the file published for it is erased (Step 68(h)).
+            # Refused inside CorpusContent's own transactions: nothing it wrote is kept
+            # (a batch's refusal removes the version again), so the file published for it
+            # is erased (Step 68(h)).
             self._erase(published)
             return self._refused(source, TIME_REFUSED), None
+        except ImportUnfinished as unfinished:
+            # Its version stays unfinished and names the file, so the file stays; the
+            # next import of it carries on (your decision of 2026-12-17).
+            if isinstance(unfinished.cause, (psycopg.errors.QueryCanceled, DeadlineReached)):
+                return self._refused(source, TIME_REFUSED), None
+            raise
         state = result["disposition"]
         if state in ("imported", "unchanged"):
             return result, PaperMeasure(chunks=len(content["chunks"]), source_bytes=len(raw))

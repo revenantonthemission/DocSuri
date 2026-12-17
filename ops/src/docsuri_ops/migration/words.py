@@ -181,7 +181,9 @@ class MigrationWords:
         return self._report(document, "approved")
 
     def reject(self, document: dict) -> dict:
-        return self._report(document, "rejected")
+        # The decision record takes "approved" or "declined" (`platform.decision.record`,
+        # the ledger's maintainer-approval); a declined report ends the run rejected.
+        return self._report(document, "declined")
 
     def _report(self, document: dict, decision: str) -> dict:
         from backend.modules.operations.migration_records import REPORT
