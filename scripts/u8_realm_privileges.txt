@@ -369,6 +369,8 @@ docsuri_u8|function|corpus.projection_embedding_vector()|docsuri_corpus|EXECUTE
 docsuri_u8|function|corpus.projection_lexical_all()|PUBLIC|EXECUTE
 docsuri_u8|function|corpus.projection_lexical_all()|docsuri_corpus_owner|EXECUTE
 docsuri_u8|function|corpus.projection_lexical_all()|docsuri_corpus|EXECUTE
+docsuri_u8|function|corpus.projection_lexical_all_append()|docsuri_corpus_owner|EXECUTE
+docsuri_u8|function|corpus.projection_lexical_all_append()|docsuri_corpus|EXECUTE
 docsuri_u8|function|corpus.read_change_facts(p_after bigint, p_limit integer)|docsuri_corpus_owner|EXECUTE
 docsuri_u8|function|corpus.read_change_facts(p_after bigint, p_limit integer)|docsuri_corpus|EXECUTE
 docsuri_u8|function|corpus.read_change_facts(p_after bigint, p_limit integer)|docsuri_library|EXECUTE
@@ -1022,6 +1024,16 @@ docsuri_u8|table|corpus.generation|docsuri_corpus|INSERT
 docsuri_u8|table|corpus.generation|docsuri_corpus|SELECT
 docsuri_u8|table|corpus.generation|docsuri_corpus|UPDATE
 docsuri_u8|table|corpus.generation|docsuri_discovery|SELECT
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|DELETE
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|INSERT
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|REFERENCES
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|SELECT
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|TRIGGER
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|TRUNCATE
+docsuri_u8|table|corpus.import_progress|docsuri_corpus_owner|UPDATE
+docsuri_u8|table|corpus.import_progress|docsuri_corpus|DELETE
+docsuri_u8|table|corpus.import_progress|docsuri_corpus|INSERT
+docsuri_u8|table|corpus.import_progress|docsuri_corpus|SELECT
 docsuri_u8|table|corpus.maintenance_actor|docsuri_corpus_owner|DELETE
 docsuri_u8|table|corpus.maintenance_actor|docsuri_corpus_owner|INSERT
 docsuri_u8|table|corpus.maintenance_actor|docsuri_corpus_owner|REFERENCES

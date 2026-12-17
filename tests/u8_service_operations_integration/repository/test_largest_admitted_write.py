@@ -4,9 +4,9 @@ One paper at CorpusContent's production limits is imported into a rehearsal data
 this test's own, through CorpusContent's own `importPaper` under the complete realm's
 3 s statement and 5 s transaction bounds, and its database growth and its WAL are
 measured between two CHECKPOINTs on one administrator session. The paper: one section
-of 200 paragraph blocks of exactly 8,192 bytes (the chunk limit your decision of
-2026-11-08 lowered, L1-74, measured again by your answer of 2026-11-09, L1-81; Steps
-50(g) and 50(i)), words drawn by a fixed seed from a
+of 800 paragraph blocks of exactly 8,192 bytes (the chunk limit of your decision of
+2026-12-17, whose batched write replaces L1-74's lowered limit and L1-81's N = 200;
+800 is what this headroom admits), words drawn by a fixed seed from a
 fixed vocabulary of 4,096 lowercase ASCII words, and `fullText` filled with the same
 words until the document `paper_import` measures is within 4 KiB of the 16 MiB limit.
 
@@ -34,7 +34,7 @@ from docsuri_ops.arrangement.paths import REALM_DATABASES
 from docsuri_ops.migration.realm import RealmDatabases, owners_for
 
 SEED = 20261101
-BLOCKS = 200
+BLOCKS = 800
 DOCUMENT_LOW, DOCUMENT_HIGH = 16_773_120, 16_777_216
 
 # 64 syllables, two per word: 4,096 distinct lowercase ASCII words, some with a suffix
@@ -112,7 +112,7 @@ def test_one_paper_at_the_production_limits_fits_inside_the_headroom(realm):
     assert PRODUCTION_OPERATIONS.footprint_budget_bytes == 8_589_934_592
     assert PRODUCTION_OPERATIONS.footprint_headroom_bytes == 268_435_456
     assert PRODUCTION_LIMITS.max_source_bytes == 16_777_216
-    assert PRODUCTION_LIMITS.max_chunks == 200
+    assert PRODUCTION_LIMITS.max_chunks == 800
     assert BLOCK_BYTES == 8_192
     assert len(set(VOCABULARY)) == 4_096
     assert all(word.isascii() and word.islower() and word.isalpha() for word in VOCABULARY)
@@ -175,7 +175,7 @@ def test_one_paper_at_the_production_limits_fits_inside_the_headroom(realm):
             # The figures reach the phase's log on a pass too, for the code summary (S4).
             warnings.warn(f"S4 figures: {figures}", UserWarning, stacklevel=1)
             assert result["disposition"] == "imported", (result, figures)
-            assert vectors == 200, (vectors, figures)
+            assert vectors == BLOCKS, (vectors, figures)
             assert growth < 100_000_000, figures
             assert growth + wal < 268_435_456, figures
             new_blobs = blobs(files) - before_blobs

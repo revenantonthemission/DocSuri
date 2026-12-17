@@ -4,12 +4,16 @@ performance-design § 11, P9, BR8.7, NFR8.8).
 - `SYNTHETIC_LIMITS`, every earlier realm's values: 20,000 elements, a depth of 128,
   2 MiB of source, at most 256 chunks, and a block over 8 KB refused.
 - `PRODUCTION_LIMITS`, for the production profile and the composed realm: 250,000
-  elements, a depth of 256, 16 MiB of source and at most 200 chunks, lowered from
-  2,000 by your decision of 2026-11-08 (L1-74) and measured again by your answer of
-  2026-11-09 (L1-81), provisional until the first dry run measures real papers. A block
-  over 8 KB is split at sentence boundaries into pieces of at most 8 KB; each piece
-  keeps its block's anchor and carries its piece number, so a citation still leads to
-  the block.
+  elements, a depth of 256, 16 MiB of source and at most 800 chunks. L1-74 lowered the
+  chunk limit from 2,000 to N because one paper's chunks were written in one statement,
+  and L1-81 measured N = 200; the first dry run (2026-12-17) found four of v1's six real
+  papers between 241 and 647 chunks. By your decision of 2026-12-17 ("Split the write,
+  remove the limit") an imported paper's chunks are written in batches
+  (`repository.IMPORT_BATCH_CHUNKS`), so the write time no longer bounds the count; 800
+  is what S4's headroom admits for the largest paper (`test_largest_admitted_write.py`).
+  A block over 8 KB is split at sentence boundaries into pieces of at most 8 KB; each
+  piece keeps its block's anchor and carries its piece number, so a citation still leads
+  to the block.
 
 A source beyond its limits is refused with `CorpusLimitExceeded`, whose reason is the
 migration's misfit reason `exceeds-v2-limit`. A block refused for its 8 KB names itself
@@ -91,7 +95,7 @@ def split_block(text: str) -> list[str]:
 
 # 2 MiB equals U3's WORKSPACE_BYTES, so every earlier realm's bound is unchanged.
 SYNTHETIC_LIMITS = CorpusLimits("synthetic", 20_000, 128, 2 * 1024 * 1024, 256, False)
-PRODUCTION_LIMITS = CorpusLimits("production", 250_000, 256, 16 * 1024 * 1024, 200, True)
+PRODUCTION_LIMITS = CorpusLimits("production", 250_000, 256, 16 * 1024 * 1024, 800, True)
 COMPOSED_REALM = "service-operations"
 
 
