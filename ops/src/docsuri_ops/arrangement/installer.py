@@ -1099,8 +1099,12 @@ DATABASE_READY_SECONDS = 60.0
 MODEL_RUNTIME_SECONDS = 90.0
 MODEL_RUNTIME_TAGS = "http://127.0.0.1:11434/api/tags"
 MODEL_RUNTIME_EMBED = "http://127.0.0.1:11434/api/embed"
-# The search model and the one word its re-pin embeds (`ModelsProducer`, `REPIN_WORD`).
-MODEL_LOAD_PROBE = {"model": "bge-m3:latest", "input": "search"}
+# The search model, the one word its re-pin embeds (`ModelsProducer`, `REPIN_WORD`) and the
+# options every request to it carries (`local_embedding.SEARCH_OPTIONS`): the probe loads
+# the model at the whole 8,192-token context production asks for, so a runtime that cannot
+# is found here, not by the first import.
+MODEL_LOAD_PROBE = {"model": "bge-m3:latest", "input": "search",
+                    "options": {"num_ctx": 8192, "num_thread": 2}}
 MODEL_LOAD_SECONDS = 30.0
 
 

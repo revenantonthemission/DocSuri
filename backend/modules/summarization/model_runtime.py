@@ -34,6 +34,10 @@ lifetime rules unchanged:
 - **Typed failures.** `RuntimeUnreachable`, `RuntimeRefused` (with its status) and
   `RequestTooLarge` are `ModelUnavailable`s, so PaperAssistance's handlers are unchanged;
   a timeout stays `TimeoutError`.
+- **Request bounds, per model.** A research request is at most `MAX_REQUEST_BYTES`
+  (16 KiB); an embedding request at most `EMBEDDING_REQUEST_BYTES` (64 KiB), which holds
+  any one chunk of `corpus.limits.BLOCK_BYTES` however it encodes (the embedder packs an
+  import's chunks under `local_embedding.BATCH_BYTES`).
 - **The network.** `network_transport()` is the one place a transport is built, so the
   test-wide guard replaces it; tests hand in a stand-in transport instead. The base
   address must be plain HTTP on `127.0.0.1`.
@@ -56,6 +60,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import httpx
+from backend.modules.discovery.local_embedding import SEARCH_OPTIONS
 from backend.modules.summarization.local_assistant import GroundedLocalAssistant
 from backend.modules.summarization.local_result import encode_result
 from backend.modules.summarization.worker import ExecutionRefused, PreparedExecution
@@ -72,6 +77,9 @@ KEEP_ALIVE = {
     GENERATION_MODEL: PRODUCTION_OPERATIONS.research_model_keep_alive_seconds,
 }
 MAX_REQUEST_BYTES = 16384
+# 8,192 bytes of text, each byte at worst a six-byte JSON escape, plus the request's own
+# fields (dry run 469ae4db, 2026-12-19).
+EMBEDDING_REQUEST_BYTES = 65536
 MAX_RESPONSE_BYTES = 4_000_000
 TAGS_SECONDS = 3.0
 # A request given no deadline of its own (an import's batch) is still bounded.
@@ -80,6 +88,11 @@ WORK_SECONDS = 90.0
 # How long an availability answer is kept (the model lane asks at most this often).
 AVAILABILITY_SECONDS = 30.0
 ENDPOINTS = {GENERATION_MODEL: "/api/chat", EMBEDDING_MODEL: "/api/embed"}
+
+
+def request_bytes(model: str) -> int:
+    """One request's byte bound for `model`, read when the request is made."""
+    return EMBEDDING_REQUEST_BYTES if model == EMBEDDING_MODEL else MAX_REQUEST_BYTES
 
 
 class ModelEvidenceMismatch(ModelUnavailable):
@@ -349,7 +362,7 @@ class SharedModelRuntime:
         if model not in ENDPOINTS or body.get("model") != model:
             raise ModelUnavailable("request model outside policy")
         request = {**body, "keep_alive": KEEP_ALIVE[model]}
-        if len(json.dumps(request).encode()) > MAX_REQUEST_BYTES:
+        if len(json.dumps(request).encode()) > request_bytes(model):
             raise RequestTooLarge("model request allocation exceeded")
         now = self._clock()
         remaining = min(
@@ -394,7 +407,9 @@ class SharedModelRuntime:
             raise ValueError("only the search model is kept resident")
         self._require_serving()
         self._verify(model, TAGS_SECONDS)
-        body = {"model": model, "input": [], "keep_alive": KEEP_ALIVE[model]}
+        # The embedder's own options, so the runtime keeps the runner it loads here.
+        body = {"model": model, "input": [], "keep_alive": KEEP_ALIVE[model],
+                "options": dict(SEARCH_OPTIONS)}
         self._call(ENDPOINTS[model], body, TAGS_SECONDS)
 
 
