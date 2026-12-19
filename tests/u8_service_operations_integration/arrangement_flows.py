@@ -101,6 +101,11 @@ class Published:
     pins: dict = dataclasses.field(default_factory=dict)
 
 
+# A whole archive's members beside its pinned programs: a library and a folder of them.
+WHOLE_EXTRA = {"libggml-base.dylib": b"\xcf\xfa\xed\xfe library",
+               "mlx_metal_v3/libmlx.dylib": b"\xcf\xfa\xed\xfe mlx"}
+
+
 def published_runtimes(*, wrong: str | None = None) -> Published:
     """A runtime archive per pin, each with its publisher's checksum (`wrong` names a pin
     whose answer does not match its archive)."""
@@ -120,8 +125,14 @@ def published_runtimes(*, wrong: str | None = None) -> Published:
         runtimes.PGVECTOR_RUNTIME, url=vector_url, sha256=hashlib.sha256(vector).hexdigest())
     for key, pin in (("OLLAMA", runtimes.OLLAMA), ("CLOUDFLARED", runtimes.CLOUDFLARED),
                      ("UV", runtimes.UV)):
-        archive = tar_of({f"bundle/{Path(program).name}": b"\xcf\xfa\xed\xfe binary"
-                          for program in pin.programs})
+        if pin.whole:
+            # A whole archive as Ollama's is laid out: flat, its programs beside the
+            # libraries and helpers they load (`WHOLE_EXTRA`).
+            archive = tar_of({**{program: b"\xcf\xfa\xed\xfe binary"
+                                 for program in pin.programs}, **WHOLE_EXTRA})
+        else:
+            archive = tar_of({f"bundle/{Path(program).name}": b"\xcf\xfa\xed\xfe binary"
+                              for program in pin.programs})
         archive_url = f"https://fake.invalid/{pin.archive}"
         digest = "f" * 64 if wrong == pin.name else hashlib.sha256(archive).hexdigest()
         found.files[archive_url] = archive
@@ -477,6 +488,7 @@ def install_stage(tmp_path: Path, monkeypatch, *, wrong: str | None = None,
         generate=secret, database=database,
         model_tags=lambda: {"models": [{"name": model, "digest": digest}
                                        for model, digest in pins.items()]},
+        model_loads=lambda: True,
         verification=lambda ctx: [{"check": "isolation-check", "passed": True}],
         v1_checkout=tmp_path / "v1", v1_stores={"v1-stores/database": str(tmp_path / "v1db")},
         load_profile=manifest_loads,

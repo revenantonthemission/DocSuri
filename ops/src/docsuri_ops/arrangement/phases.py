@@ -110,6 +110,10 @@ class InstallContext:
     generate: Callable[[], bytes] = keychain.generate
     database: object = None
     model_tags: Callable[[], dict] = field(default=lambda: {})
+    # Whether the model runtime loads the search model and answers one embedding: the
+    # pins listed by `/api/tags` do not show that a model can run (2026-12-19). None, not
+    # wired, fails phase 5's check.
+    model_loads: Callable[[], bool] | None = None
     verification: Callable[[InstallContext], list[dict]] | None = None
     source: Path = field(default_factory=lambda: Path(__file__).resolve().parents[4])
     # v1's fixed checkout (its runtime for a rollback's lifecycle apply) and v1's stores'
@@ -367,6 +371,7 @@ def _extract(data: bytes, into: Path) -> Path:
 # `release` link, so the standing job always runs the installed release's code.
 
 STANDING_ITEM = "standing-full-disk-access"
+STANDING_JOB = "org.docsuri.v2.standing"
 _SKIPPED = "__pycache__"
 
 
@@ -481,6 +486,44 @@ class RuntimesPhase:
 
     def _install_simple(self, ctx: InstallContext, pin: runtimes.RuntimePin) -> None:
         data, publisher = fetch_verified(ctx, pin)
+        if pin.whole:
+            self._install_whole(ctx, pin, data)
+        else:
+            self._install_programs(ctx, pin, data)
+        from .macos import sha256_bytes
+
+        _record_runtime(ctx, pin, sha256_bytes(data), publisher)
+        # A runtime installed again under its running job: the job is restarted, so it
+        # runs the programs now in place rather than the replaced ones.
+        if pin.job is not None and ctx.tools.job_state(pin.job) is not None:
+            ctx.tools.restart(f"system/{pin.job}")
+
+    def _install_whole(self, ctx: InstallContext, pin: runtimes.RuntimePin,
+                       data: bytes) -> None:
+        """Every member of the archive, each pinned program at its own name, put in place
+        by one rename; the folder it replaces (an earlier install missing a part) goes.
+        Root's, and `tarfile`'s `data` filter already left nothing writable by others."""
+        folder = ctx.paths.runtimes / pin.folder
+        staging = Path(tempfile.mkdtemp(prefix=f".{pin.name}-", dir=ctx.paths.runtimes))
+        try:
+            tree = staging / "tree"
+            tree.mkdir(mode=0o755)
+            _extract(data, tree)
+            if not all(_regular_file(tree / program) for program in pin.programs):
+                raise PhaseFailed(f"runtime-program-missing:{pin.name}")
+            if folder.is_symlink() or folder.exists():
+                os.replace(folder, staging / "previous")
+            os.replace(tree, folder)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            if not path.is_symlink():
+                ctx.tools.chown(path, ctx.root_uid, 0)
+        for program in pin.programs:
+            ctx.tools.chmod(folder / program, 0o755)
+
+    def _install_programs(self, ctx: InstallContext, pin: runtimes.RuntimePin,
+                          data: bytes) -> None:
         folder = ctx.paths.runtimes / pin.folder
         staging = Path(tempfile.mkdtemp(prefix=f".{pin.name}-", dir=ctx.paths.runtimes))
         try:
@@ -497,9 +540,6 @@ class RuntimesPhase:
                 ctx.tools.chown(destination, ctx.root_uid, 0)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        from .macos import sha256_bytes
-
-        _record_runtime(ctx, pin, sha256_bytes(data), publisher)
 
     def _install_postgres(self, ctx: InstallContext) -> None:
         """PostgreSQL 16.14 from its source release, without ICU or TLS, then pgvector
@@ -569,11 +609,17 @@ class RuntimesPhase:
                                 f"pgvector {runtimes.PGVECTOR.version} built from source",
                                 lambda: self._install_postgres(ctx)))
         for pin in (runtimes.OLLAMA, runtimes.CLOUDFLARED, runtimes.UV):
+            folder = ctx.paths.runtimes / pin.folder
             if runtime_record(ctx, pin) is None:
-                found.append(Change(self.name, "runtime",
-                                    str(ctx.paths.runtimes / pin.folder),
-                                    f"absent -> {pin.name} {pin.version}",
-                                    lambda pin=pin: self._install_simple(ctx, pin)))
+                difference = f"absent -> {pin.name} {pin.version}"
+            elif not all(_regular_file(folder / program) for program in pin.programs):
+                # Recorded, yet a pinned program is not there (2026-12-19: Ollama's
+                # `llama-server`, never copied by an earlier installer): installed again.
+                difference = f"a pinned program missing -> {pin.name} {pin.version} again"
+            else:
+                continue
+            found.append(Change(self.name, "runtime", str(folder), difference,
+                                lambda pin=pin: self._install_simple(ctx, pin)))
         release = self._release_change(ctx)
         if release is not None:
             found.append(release)
@@ -592,6 +638,13 @@ class RuntimesPhase:
         def apply() -> None:
             if standing_python_state(ctx) is not None:
                 place_standing_python(ctx)
+                # A loaded standing job still runs the copy just replaced, and macOS
+                # stopped honouring that process's Full Disk Access hours later (found on
+                # 2026-12-19: the isolation check's Time Machine item failed from then
+                # on, and the migration's isolation gate refused). Restarted, it runs the
+                # new copy, which holds the access given to its path.
+                if ctx.tools.job_state(STANDING_JOB) is not None:
+                    ctx.tools.restart(f"system/{STANDING_JOB}")
 
         if not ctx.paths.release.is_symlink():
             return Change(self.name, "runtime", target,
@@ -662,7 +715,7 @@ def set_program_modes(ctx: InstallContext, folder: Path) -> list[str]:
 # The jobs phase 4 reloads when their definition changes. Only the standing job: v2's
 # roles are stopped and started through service control, and the others' definitions
 # have not changed since they were first loaded.
-RELOADED_JOBS = ("org.docsuri.v2.standing",)
+RELOADED_JOBS = (STANDING_JOB,)
 
 
 class RuleFilesPhase:
@@ -823,6 +876,8 @@ class ModelsTunnelPhase:
             raise PhaseFailed("models-not-verified")
         if not runtime_reports_pins(ctx.model_tags):
             raise PhaseFailed("model-runtime-does-not-report-the-pins")
+        if ctx.model_loads is None or not ctx.model_loads():
+            raise PhaseFailed("model-runtime-does-not-load")
         credentials = ctx.paths.tunnel_credentials / render.TUNNEL_CREDENTIALS
         try:
             info = credentials.lstat()
