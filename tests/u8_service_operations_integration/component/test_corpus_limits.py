@@ -522,7 +522,7 @@ def test_the_token_bound_leaves_an_eighth_of_the_search_models_context():
             CorpusLimits("x", 1, 1, 1, 1, True, value)
 
 
-def test_the_estimate_counts_pieces_from_above_for_ordinary_text():
+def test_the_estimate_counts_pieces_by_its_rules():
     from backend.modules.corpus.limits import estimated_tokens, word_tokens
 
     # A run of lowercase letters or digits: one piece per two characters, at least one.

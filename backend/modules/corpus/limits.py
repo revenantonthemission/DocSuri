@@ -19,12 +19,15 @@ performance-design § 11, P9, BR8.7, NFR8.8).
 The token bound is your decision of 2026-12-19 ("split chunks by tokens"): in dry run
 469ae4db the search model, asked with a 2,048-token context and no truncation
 (`local_embedding.OPTIONS`), refused a 4,518-byte chunk written almost wholly in LaTeX, and
-that one refusal ended the run. `estimated_tokens` counts bge-m3's XLM-RoBERTa pieces from
-above for ordinary text: after the tokenizer's own NFKC normalisation, a run of lowercase
-ASCII letters or of digits as one piece per two characters (at least one), and every other
-character (a capital, a symbol, any non-ASCII letter) as a piece of its own, plus a piece
-for a word that starts with a symbol and the two the model adds. `BLOCK_TOKENS` leaves an
-eighth of the context for what the estimate misses. A word too long for a piece is cut by
+that one refusal ended the run. `estimated_tokens` estimates bge-m3's XLM-RoBERTa pieces:
+after the tokenizer's own NFKC normalisation, a run of lowercase ASCII letters or of digits
+as one piece per two characters (at least one), and every other character (a capital, a
+symbol, any non-ASCII letter) as a piece of its own, plus a piece for a word that starts
+with a symbol and the two the model adds. Measured against the model on 2026-12-19 over
+the six v1 papers' 2,089 chunks under these limits, the real count was never more than
+1.064 times the estimate (five short LaTeX formula blocks of 1312.5434) and about half of
+it for prose; no chunk passed 1,512 tokens. `BLOCK_TOKENS` leaves an eighth of the context,
+14 % above itself, for what the estimate misses. A word too long for a piece is cut by
 characters: no piece of the model covers less than one character, so that cut holds
 whatever the estimate.
 
@@ -115,8 +118,8 @@ def _tokens(text: str) -> int:
 
 
 def estimated_tokens(text: str) -> int:
-    """An estimate, from above for ordinary text, of the search model's tokens for
-    `text`, the two it adds included."""
+    """An estimate of the search model's tokens for `text`, the two it adds included
+    (how close it came on real papers: the module's note)."""
     return _tokens(text) + SPECIAL_TOKENS
 
 
