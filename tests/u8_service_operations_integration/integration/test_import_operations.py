@@ -433,9 +433,12 @@ def test_saved_papers_v1_never_held_come_from_their_models_cards_and_arxiv(migra
         ("2109.99999", 1): {"title": card["title"], "authors": ["B. Saved"], "year": 2021},
         ("2109.99998", 2): {"title": "Cited, from arXiv", "authors": ["C. Arxiv"]},
         ("2109.99997", 1): {"title": "Nothing", "authors": []}}
-    versions = owner_rows(rehearsal, "corpus", "SELECT id,title FROM corpus.version WHERE id "
-                          "LIKE 'arxiv:2109.9999%%' ORDER BY id")
-    assert [row["id"] for row in versions] == ["arxiv:2109.99998@v2", "arxiv:2109.99999@v1"]
+    versions = owner_rows(rehearsal, "corpus", "SELECT v.id,p.title,p.authors FROM "
+                          "corpus.version v JOIN corpus.paper p ON p.id=v.paper_id WHERE "
+                          "v.id LIKE 'arxiv:2109.9999%%' ORDER BY v.id")
+    assert [(row["id"], row["title"], row["authors"]) for row in versions] == [
+        ("arxiv:2109.99998@v2", "Cited, from arXiv", ["C. Arxiv"]),
+        ("arxiv:2109.99999@v1", card["title"], ["B. Saved"])]
     saved = owner_rows(rehearsal, "library", "SELECT paper_id,version_id FROM "
                        "library.saved_paper WHERE account_id=%s AND paper_id LIKE "
                        "'arxiv:2109.9999%%'", (target_id("account", active),))
