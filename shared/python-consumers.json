@@ -2654,6 +2654,32 @@
       "shadowed": false
     },
     {
+      "file": "ops/src/docsuri_ops/migration/arxiv.py",
+      "module": "docsuri_shared.dtos",
+      "symbol": "SourceTier",
+      "local": "SourceTier",
+      "generated": [
+        "docsuri_shared._generated.dtos.docmodel_schema:SourceTier"
+      ],
+      "shadowed": false
+    },
+    {
+      "file": "ops/src/docsuri_ops/migration/arxiv.py",
+      "module": "docsuri_shared.docmodel_contract",
+      "symbol": "DOCMODEL_PARSER_VERSION",
+      "local": "DOCMODEL_PARSER_VERSION",
+      "generated": [],
+      "shadowed": false
+    },
+    {
+      "file": "ops/src/docsuri_ops/migration/arxiv.py",
+      "module": "docsuri_shared.docmodel_contract",
+      "symbol": "DOCMODEL_SCHEMA_VERSION",
+      "local": "DOCMODEL_SCHEMA_VERSION",
+      "generated": [],
+      "shadowed": false
+    },
+    {
       "file": "ops/src/docsuri_ops/platform_control/cli.py",
       "module": "docsuri_shared.workspace",
       "symbol": "execution",
@@ -4036,6 +4062,10 @@
     {
       "file": "ops/src/docsuri_ops/incidents.py",
       "sha256": "4eea0f47a49ce20ce838a729efb8aa4c0d973ca93e2566a5b44a614215cd632f"
+    },
+    {
+      "file": "ops/src/docsuri_ops/migration/arxiv.py",
+      "sha256": "0bdca5910e65e72ce0c1afb67df9e114eb7d12d4030921ee501c05fbb4f8f03f"
     },
     {
       "file": "ops/src/docsuri_ops/platform_control/cli.py",

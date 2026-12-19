@@ -378,3 +378,76 @@ def test_the_paper_tally_records_each_limits_largest_value_and_refusals(migrated
     assert exceeding == [("paper", "2101.00002:v1", "exceeds-v2-limit")]
     assert sum(entry["refused"] for name, entry in record.items() if name != "profile") == 1
     assert migrated["again"]["paper"].limits == migrated["tallies"]["paper"].limits
+
+
+# --- the saved papers v1 never held (your decisions of 2026-12-19) ---------------------------
+
+
+def test_saved_papers_v1_never_held_come_from_their_models_cards_and_arxiv(migrated, rehearsal):
+    """A saved paper v1's index never held is imported from the model v1 built, with the
+    title and authors of its card; one whose card names no authors and whose model v1
+    never built, from what arXiv answered in the snapshot; one with neither stays a
+    misfit of its saved paper."""
+    import json
+
+    import psycopg
+
+    from backend.modules.operations.migration import parity
+    from backend.modules.operations.migration.v1_source import ARXIV, SAVED_ONLY
+
+    v1, clock = migrated["v1"], migrated["clock"]
+    active = v1.ids["active"]
+    card = {"title": "Synthetic saved paper 2109.99999", "authors": ["B. Saved"],
+            "year": 2021, "arxivId": "2109.99999v1",
+            "arxivUrl": "https://arxiv.org/abs/2109.99999v1"}
+    rows = [("saved-7", active, "2109.99999v1", json.dumps(card)),
+            # The same paper saved by an account the run does not migrate, with no card.
+            ("saved-8", v1.ids["pending"], "2109.99999", "{}"),
+            ("saved-9", active, "2109.99998", json.dumps({"title": "Cited", "authors": []})),
+            ("saved-10", active, "2109.99997v1",
+             json.dumps({"title": "Nothing", "authors": []}))]
+    answered = {"arxivId": "2109.99998", "version": 2, "title": "Cited, from arXiv",
+                "authors": ["C. Arxiv"]}
+    objects = {**v1.objects(),
+               "doc-model/2109.99999/v1.json": json.dumps(vf.document("2109.99999", 1)).encode(),
+               "arxiv/2109.99998/metadata.json": json.dumps(answered).encode(),
+               "arxiv/2109.99998/v2.json": json.dumps(vf.document("2109.99998", 2)).encode()}
+    with v1.connect() as conn:
+        with conn.transaction():
+            for source_id, owner, arxiv_id, meta in rows:
+                conn.execute("INSERT INTO library_items(id,owner_id,arxiv_id,meta,added_at) "
+                             "VALUES(%s,%s,%s,%s::json,now())",
+                             (f"{source_id}-{active}", owner, arxiv_id, meta))
+            source = V1Source(conn, index_documents=v1.index_documents(), objects=objects)
+            papers = {(paper.paper_id, paper.version): paper for paper in source.papers()}
+            metadata = {pair: source.metadata(*pair) for pair in (
+                ("2109.99999", 1), ("2109.99998", 2), ("2109.99997", 1))}
+            tallies = ImportRun(source, rehearsal["owners"], proposed(), clock=clock).run()
+            raise psycopg.Rollback()  # v1 is shared by the module's tests: leave it as it was
+    assert (papers[("2109.99999", 1)].status, papers[("2109.99999", 1)].doc_model_ref) == (
+        SAVED_ONLY, "doc-model/2109.99999/v1.json")
+    assert (papers[("2109.99998", 2)].status, papers[("2109.99998", 2)].doc_model_ref) == (
+        ARXIV, "arxiv/2109.99998/v2.json")
+    assert ("2109.99997", 1) not in papers
+    assert metadata == {
+        ("2109.99999", 1): {"title": card["title"], "authors": ["B. Saved"], "year": 2021},
+        ("2109.99998", 2): {"title": "Cited, from arXiv", "authors": ["C. Arxiv"]},
+        ("2109.99997", 1): {"title": "Nothing", "authors": []}}
+    versions = owner_rows(rehearsal, "corpus", "SELECT v.id,p.title,p.authors FROM "
+                          "corpus.version v JOIN corpus.paper p ON p.id=v.paper_id WHERE "
+                          "v.id LIKE 'arxiv:2109.9999%%' ORDER BY v.id")
+    assert [(row["id"], row["title"], row["authors"]) for row in versions] == [
+        ("arxiv:2109.99998@v2", "Cited, from arXiv", ["C. Arxiv"]),
+        ("arxiv:2109.99999@v1", card["title"], ["B. Saved"])]
+    saved = owner_rows(rehearsal, "library", "SELECT paper_id,version_id FROM "
+                       "library.saved_paper WHERE account_id=%s AND paper_id LIKE "
+                       "'arxiv:2109.9999%%'", (target_id("account", active),))
+    assert {(row["paper_id"], row["version_id"]) for row in saved} == {
+        ("arxiv:2109.99999", "arxiv:2109.99999@v1"), ("arxiv:2109.99998", "arxiv:2109.99998@v2")}
+    misfits = set(tallies["saved-paper"].misfits)
+    for source_id in (f"saved-8-{active}", f"saved-10-{active}"):
+        assert ("saved-paper", source_id, "dependency-not-migrated") in misfits
+    assert not [item for tally in tallies.values() for item in tally.misfits
+                if item[1].startswith(("2109.99999:", "2109.99998:"))]
+    assert parity.build("saved-papers", tallies, rehearsal["owners"], now=clock())[
+        "reconciles"] is True

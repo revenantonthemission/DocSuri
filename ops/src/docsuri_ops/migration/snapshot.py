@@ -7,10 +7,13 @@ step 2).
    index and its objects.
 2. The backup agent's in-person `snapshot` dumps v1's database itself, through its
    read-only login in v1's data plane, and answers the document-model references v1's
-   paper versions hold; the tool then streams the search index's documents and the
-   objects (the document models the import can read: those references and each index
-   pair's default key, under v1's `doc-model/` prefix, with the whole bucket's listing
-   as a reserved member, Step 68(c), L1-37 as revised on 2026-12-16), each as a tar
+   paper versions hold and the arXiv identifiers its saved papers name; the tool then
+   streams the search index's documents and the objects (the document models the import
+   can read: those references, each index pair's default key and every version's model
+   of a saved paper, under v1's `doc-model/` prefix, with the whole bucket's listing as a
+   reserved member, Step 68(c), L1-37 as revised on 2026-12-16 and your decision of
+   2026-12-19, and, in production, what arXiv answered for the saved papers v1 has no
+   metadata or model of, under `arxiv/`, `docsuri_ops.migration.arxiv`), each as a tar
    archive whose manifest carries its members' checksums, to the agent's in-person
    `snapshot-stream`.
 3. When the copy completes, its checksums are recorded: the copy's record carries the
@@ -37,7 +40,9 @@ from backend.modules.operations.migration.v1_source import (
     LISTING_MEMBER,
     PRIVATE_PAPER_ID_PREFIX,
     encode_listing,
+    index_pairs,
     model_keys,
+    model_paper,
 )
 
 from docsuri_ops.backup_agent.archives import MAX_MEMBER, pack
@@ -98,7 +103,8 @@ class BucketObjects:
     prefix, each object one `{"key", "size", "etag"}` entry (the ETag stands for NFR8.17's
     checksum); a body read only for a member: a listed key under v1's own `doc-model/`
     prefix, outside its private `userdoc:` namespace, that `wanted` names (the models the
-    import can read, `v1_source.model_keys`). Orphans are listed, never copied (L1-37 as
+    import can read, `v1_source.model_keys`, whose saved papers' models it names by
+    paper). Orphans are listed, never copied (L1-37 as
     revised on 2026-12-16). The reader answers its members and, under the reserved name
     `v1-object-listing.jsonl`, the listing's JSON Lines form, sorted by key."""
 
@@ -164,9 +170,10 @@ class SnapshotRefused(RuntimeError):
         self.reason = reason
 
 
-def _references(dumped: dict) -> list[str]:
-    """The document-model references the agent read from v1's paper versions."""
-    refs = dumped.get("docModelRefs")
+def _references(dumped: dict, name: str = "docModelRefs") -> list[str]:
+    """The document-model references the agent read from v1's paper versions, or with
+    `name="savedPaperIds"` the arXiv identifiers its saved papers name."""
+    refs = dumped.get(name)
     if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
         raise SnapshotRefused("v1-references-refused")
     return refs
@@ -190,13 +197,17 @@ def _write_private(path: Path, value: dict) -> None:
 class Snapshot:
     def __init__(self, copies, *, dump: Callable[[str, str, dict | None], dict],
                  stream: Callable[[dict, bytes], dict], index: Callable[[], list[dict]],
-                 objects: Callable[[Collection[str]], dict[str, bytes]], evidence: Path):
+                 objects: Callable[[Collection[str]], dict[str, bytes]], evidence: Path,
+                 arxiv: Callable[..., dict[str, bytes]] | None = None):
         """`dump(kind, recordId, decided)` is the agent's `snapshot`; `stream(header,
         payload)` its `snapshot-stream`; `index` reads v1's search index documents and
         `objects(wanted)` the objects the migration reads (the document models `wanted`
-        names), by key."""
+        names), by key; `arxiv(saved, indexed, modelled)`, in production
+        `ArxivPapers.supplement`, the members arXiv answers for saved papers v1 has no
+        metadata or model of (your decision of 2026-12-19), or None."""
         self.copies, self.dump, self.stream = copies, dump, stream
         self.index, self.objects, self.evidence = index, objects, evidence
+        self.arxiv = arxiv
 
     def parts_path(self, copy_id: str) -> Path:
         return self.evidence / f"snapshot-{copy_id}.json"
@@ -219,7 +230,13 @@ class Snapshot:
         documents = self.index()
         index_tar = pack({"documents.jsonl": b"".join(
             json.dumps(item, sort_keys=True).encode() + b"\n" for item in documents)})
-        objects_tar = pack(self.objects(model_keys(_references(dumped), documents)))
+        saved = _references(dumped, "savedPaperIds")
+        objects = self.objects(model_keys(_references(dumped), documents, saved))
+        if self.arxiv is not None:
+            modelled = {pair[0] for pair in map(model_paper, objects) if pair is not None}
+            objects.update(self.arxiv(saved, {paper for paper, _ in index_pairs(documents)},
+                                      modelled))
+        objects_tar = pack(objects)
         parts = {"database": {"path": dumped["location"], "sha256": dumped["sha256"]}}
         # Each part's size from the agent's receipt (`size`), kept on the copy's record
         # outside the parts file and its digest (U8 plan Step 70(b), NFR7.14).

@@ -90,6 +90,16 @@ _DOC_MODEL_REFS = (
 )
 MAX_DOC_MODEL_REFS = 100_000
 MAX_DOC_MODEL_REF = 1024
+# The papers v1's users saved (your decision of 2026-12-19, "reject, then bring the 17
+# in"): the copy also takes each version's model of these, which only the bucket's
+# listing knows, so a saved paper v1's index never held can be imported.
+V1_SAVED_PAPERS = "public.library_items"
+_SAVED_PAPER_IDS = (
+    "SELECT DISTINCT arxiv_id FROM public.library_items "
+    "WHERE arxiv_id IS NOT NULL ORDER BY 1 LIMIT %s"
+)
+MAX_SAVED_PAPER_IDS = 100_000
+MAX_SAVED_PAPER_ID = 256
 
 
 def _never() -> str | None:
@@ -324,6 +334,19 @@ class PgTools:
             raise AgentRefused("v1-references-exceed-their-bound")
         return refs
 
+    def saved_paper_ids(self, database: str) -> list[str]:
+        """The distinct arXiv identifiers v1's saved papers name, sorted; none when the
+        table is absent. Past `MAX_SAVED_PAPER_IDS`, or an identifier longer than
+        `MAX_SAVED_PAPER_ID`, the snapshot is refused."""
+        with self.connect(database) as conn:
+            if conn.execute("SELECT to_regclass(%s)", (V1_SAVED_PAPERS,)).fetchone()[0] is None:
+                return []
+            rows = conn.execute(_SAVED_PAPER_IDS, (MAX_SAVED_PAPER_IDS + 1,)).fetchall()
+        ids = [str(row[0]) for row in rows]
+        if len(ids) > MAX_SAVED_PAPER_IDS or any(len(item) > MAX_SAVED_PAPER_ID for item in ids):
+            raise AgentRefused("v1-references-exceed-their-bound")
+        return ids
+
     def incarnation(self, database: str) -> str | None:
         """The database's incarnation: its name and its oid, so a recreated database
         is a new incarnation."""
@@ -527,8 +550,10 @@ class Databases:
         # Where the dump read v1 from, for the caller to check against the address it
         # names (the production migration platform).
         receipt["source"] = v1_source(self.config)
-        # The document models the copy needs, beside the index's own pairs (L1-37).
+        # The document models the copy needs, beside the index's own pairs (L1-37), and
+        # the saved papers whose models it also takes (your decision of 2026-12-19).
         receipt["docModelRefs"] = self.v1_tools.doc_model_refs(self.config.v1_database)
+        receipt["savedPaperIds"] = self.v1_tools.saved_paper_ids(self.config.v1_database)
         return receipt
 
     def verify(self, scratch: str, set_kind: str, catalogue, record_id: str | None = None) -> dict:
