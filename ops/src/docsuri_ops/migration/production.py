@@ -365,12 +365,14 @@ class ProgramImporter:
 def production_migration_platform(operator, *, sources: V1Sources, names, driver, databases,
                                   importer, isolation, disk, spool: Path, evidence: Path,
                                   installed: Callable[[], bool], copies,
-                                  index_reader=None, objects_reader=None):
+                                  index_reader=None, objects_reader=None, arxiv=None):
     """The MigrationPlatform that reads v1 only at `sources`. `driver` gives the backup
     agent's words (`agent_word`, `snapshot_stream`, `stream_back`); `databases` v2's side
     (`ToolDatabases` in production); `importer` the import phases (`ProgramImporter` in
     production, or None for the owners' imports in this process through
-    `databases.owners_for`)."""
+    `databases.owners_for`); `arxiv` the snapshot's arXiv step for saved papers v1 has
+    no metadata or model of (`ArxivPapers.supplement` in production; your decision of
+    2026-12-19), or None."""
     from .snapshot import Snapshot
     from .tool import MigrationPlatform
 
@@ -378,7 +380,8 @@ def production_migration_platform(operator, *, sources: V1Sources, names, driver
     snapshot = Snapshot(
         copies, dump=named_dump(sources, driver.agent_word), stream=driver.snapshot_stream,
         index=index_reader or read_only_index(sources),
-        objects=objects_reader or read_only_objects(sources), evidence=evidence)
+        objects=objects_reader or read_only_objects(sources), evidence=evidence,
+        arxiv=arxiv)
     return MigrationPlatform(
         operator=operator, names=names, snapshot=snapshot,
         create_rehearsal=databases.create_rehearsal, create_import=databases.create_import,
@@ -413,6 +416,7 @@ def production_migration_tool(ledger, operator, *, clock: Callable[[], dt.dateti
     )
     from docsuri_ops.u8_platform.drivers import load_config
 
+    from .arxiv import ArxivPapers
     from .disk_guard import DiskGuard
     from .isolation_gate import IsolationGate
     from .tool import MigrationTool
@@ -437,7 +441,8 @@ def production_migration_tool(ledger, operator, *, clock: Callable[[], dt.dateti
         disk=DiskGuard(lambda: free_space(paths), policy.internal_disk_threshold_bytes,
                        policy.internal_disk_critical_bytes),
         spool=folder / "migration-spool", evidence=folder / "evidence" / "migration",
-        installed=lambda: paths.arrangement_manifest.is_file(), copies=copies)
+        installed=lambda: paths.arrangement_manifest.is_file(), copies=copies,
+        arxiv=ArxivPapers().supplement)
     return MigrationTool(MigrationRuns(ledger, clock=clock), copies, platform, clock=clock,
                          tool_commit=_commit(paths.release))
 

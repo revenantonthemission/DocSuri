@@ -11,10 +11,18 @@ before use. Nothing here reaches v1 itself.
 `paper_version_state`, `paper_asset`, `library_items`, and, counted only, the tables of
 the kinds Q13 did not name. A table a deployment lacks is read as empty.
 
-v1's papers come from two sources (U8 plan Step 68(f), L1-57): the rows of
-`paper_version_state`, and each distinct (`paperId`, `version`) pair of the snapshot's
-search index documents that no row names, whose document model is v1's own key under
-`doc-model/`. The bucket's whole listing (key, size and ETag of every object) travels
+v1's papers come from three sources (U8 plan Step 68(f), L1-57): the rows of
+`paper_version_state`, each distinct (`paperId`, `version`) pair of the snapshot's search
+index documents that no row names, whose document model is v1's own key under
+`doc-model/`, and, by your decision of 2026-12-19 ("reject, then bring the 17 in"), each
+version of a paper v1's users saved whose document model v1 built but whose paper its
+index never held (`SAVED_ONLY`). v1 built a model whenever someone opened a paper, so
+most saved papers have one; their title and authors come from the card v1 kept with the
+saved paper (`library_items.meta`), which is also what any paper without index metadata
+falls back to. For a saved paper with neither a model nor a card naming its authors, the
+snapshot holds what arXiv answered (your decision of 2026-12-19, "fetch the authors from
+arXiv"; `docsuri_ops.migration.arxiv`): its metadata, and its model when v1 built none
+(`ARXIV`). The bucket's whole listing (key, size and ETag of every object) travels
 beside the document models (Step 68(c), L1-37), and v1's private uploads are counted from
 it by a hashed source id, never by their key (Step 68(d), L1-20).
 """
@@ -24,9 +32,11 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from .identities import arxiv_parts
 from .misfits import NOT_IN_SCOPE_KINDS
 
 # v1's own document model prefix: `S3DocModelStore`'s default, `doc-model/{paperId}/
@@ -41,6 +51,16 @@ UPLOAD_PREFIXES = ("uploads/", "novelty/")
 PRIVATE_PAPER_ID_PREFIX = "userdoc:"
 # The status of a paper only v1's search index names.
 INDEX_ONLY = "index-only"
+# The status of a paper only v1's saved papers name, whose document model v1 built.
+SAVED_ONLY = "saved-only"
+# A public document model's key: `doc-model/{paperId}/v{version}.json`.
+_MODEL_KEY = re.compile(r"doc-model/(.+)/v([1-9][0-9]{0,3})\.json")
+# The status of a saved paper whose model the snapshot holds from arXiv, and where what
+# arXiv answered travels in the snapshot's objects archive.
+ARXIV = "arxiv"
+ARXIV_PREFIX = "arxiv/"
+_ARXIV_MODEL = re.compile(r"arxiv/(.+)/v([1-9][0-9]{0,3})\.json")
+_ARXIV_METADATA = re.compile(r"arxiv/(.+)/metadata\.json")
 
 STATUSES = {"PENDING": "pending", "ACTIVE": "active", "LOCKED": "locked",
             "DEACTIVATED": "deactivated"}
@@ -173,16 +193,87 @@ def default_model_key(paper_id: str, version: int) -> str:
     return f"{DOCMODEL_PREFIX}{paper_id}/v{version}.json"
 
 
-def model_keys(references: Iterable[str], documents: Iterable[Mapping]) -> frozenset[str]:
+def model_paper(key: str) -> tuple[str, int] | None:
+    """The (`paperId`, `version`) a public document model's key names, or None."""
+    match = _MODEL_KEY.fullmatch(key)
+    if match is None or match.group(1).startswith(PRIVATE_PAPER_ID_PREFIX):
+        return None
+    return match.group(1), int(match.group(2))
+
+
+def arxiv_metadata_key(paper_id: str) -> str:
+    """Where the snapshot holds the arXiv API's answer for a paper."""
+    return f"{ARXIV_PREFIX}{paper_id}/metadata.json"
+
+
+def arxiv_model_key(paper_id: str, version: int) -> str:
+    """Where the snapshot holds the model of a paper's ar5iv page."""
+    return f"{ARXIV_PREFIX}{paper_id}/v{version}.json"
+
+
+def saved_paper_id(value: str) -> str | None:
+    """A saved paper's arXiv identifier as v1's document models are keyed: without its
+    version suffix (`2406.13200v1` -> `2406.13200`), or None when it is no arXiv id."""
+    parts = arxiv_parts(value)
+    return parts[0] if parts is not None else None
+
+
+class ModelKeys(frozenset):
+    """The keys of the models the import can read, and every version's model of each
+    saved paper (`saved`), whose versions only the bucket's listing knows: `key in
+    keys` holds for both, iterating gives the named keys alone."""
+
+    saved: frozenset[str]
+
+    def __new__(cls, keys: Iterable[str] = (), saved: Iterable[str] = ()):
+        value = super().__new__(cls, keys)
+        value.saved = frozenset(saved)
+        return value
+
+    def __contains__(self, key: object) -> bool:
+        if super().__contains__(key):
+            return True
+        named = model_paper(key) if isinstance(key, str) else None
+        return named is not None and named[0] in self.saved
+
+
+def model_keys(references: Iterable[str], documents: Iterable[Mapping],
+               saved: Iterable[str] = ()) -> ModelKeys:
     """Every object key `V1Source.document` can be asked for (L1-37 as revised on
-    2026-12-16): the key of each `doc_model_ref` v1's paper versions hold, and the default
-    key of each index pair. The snapshot copies the bodies of these alone; every other
-    object, orphans included, is only listed."""
+    2026-12-16): the key of each `doc_model_ref` v1's paper versions hold, the default
+    key of each index pair, and (your decision of 2026-12-19) each version's model of a
+    paper v1's users saved (`saved`, the `arxiv_id`s of `library_items`). The snapshot
+    copies the bodies of these alone; every other object, orphans included, is only
+    listed."""
     keys = {object_key(ref) for ref in references}
     keys.update(default_model_key(paper_id, version)
                 for paper_id, version in index_pairs(documents))
     keys.discard("")
-    return frozenset(keys)
+    return ModelKeys(keys, filter(None, (saved_paper_id(value) for value in saved)))
+
+
+def card_metadata(meta: object) -> dict | None:
+    """The metadata a saved paper's card holds (`library_items.meta`: title, authors,
+    year), in the index documents' shape, or None when it holds no title. Its address is
+    left out: a card names the version it was saved at, and the import builds each
+    version's own address."""
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return None
+    if not isinstance(meta, dict):
+        return None
+    title = meta.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    authors = meta.get("authors")
+    value = {"title": title,
+             "authors": [name for name in authors if isinstance(name, str) and name]
+             if isinstance(authors, list) else []}
+    if type(meta.get("year")) is int:
+        value["year"] = meta["year"]
+    return value
 
 
 def _aware(moment: dt.datetime | None) -> dt.datetime:
@@ -203,6 +294,8 @@ class V1Source:
         self.index_documents = list(index_documents or [])
         self.objects = dict(objects or {})
         self.listing = [dict(item) for item in listing or ()]
+        self._cards: dict[str, dict | None] | None = None
+        self._arxiv: dict[str, dict] | None = None
 
     def _exists(self, table: str) -> bool:
         row = self.conn.execute("SELECT to_regclass(%s) AS name", (f"public.{table}",)).fetchone()
@@ -270,8 +363,10 @@ class V1Source:
         return result
 
     def papers(self) -> list[V1Paper]:
-        """The table's rows, each with its own reference and status, and each distinct
-        (`paperId`, `version`) pair of the index documents that no row names, sorted by
+        """The table's rows, each with its own reference and status, each distinct
+        (`paperId`, `version`) pair of the index documents that no row names, and each
+        version of a saved paper whose model the snapshot holds that neither names
+        (`SAVED_ONLY` for v1's own model, `ARXIV` for its ar5iv page's), sorted by
         (`paper_id`, `version`)."""
         figures: dict[tuple[str, int], int] = {}
         for row in self._rows("SELECT paper_id,version,count(*) AS n FROM paper_asset "
@@ -291,6 +386,15 @@ class V1Source:
                 papers[pair] = V1Paper(paper_id, version,
                                        default_model_key(paper_id, version),
                                        INDEX_ONLY, figures.get(pair, 0))
+        saved = set(self._saved_cards())
+        for key in sorted(self.objects):
+            pair, status = model_paper(key), SAVED_ONLY
+            if pair is None:
+                match = _ARXIV_MODEL.fullmatch(key)
+                pair = (match.group(1), int(match.group(2))) if match else None
+                status = ARXIV
+            if pair is not None and pair[0] in saved and pair not in papers:
+                papers[pair] = V1Paper(pair[0], pair[1], key, status, figures.get(pair, 0))
         return [papers[pair] for pair in sorted(papers)]
 
     def _index_pairs(self) -> set[tuple[str, int]]:
@@ -303,15 +407,57 @@ class V1Source:
                                   "ORDER BY owner_id,added_at,id", "library_items")
         ]
 
+    def _saved_cards(self) -> dict[str, dict | None]:
+        """Each saved paper (`saved_paper_id`) and the metadata of its fullest card
+        (`card_metadata`): a card with a title before one without, one with authors
+        before one without, then the latest saved."""
+        if self._cards is None:
+            cards: dict[str, tuple[tuple[bool, bool], dict | None]] = {}
+            for row in self._rows("SELECT arxiv_id,meta,added_at FROM library_items "
+                                  "ORDER BY added_at,id", "library_items"):
+                paper_id = saved_paper_id(row["arxiv_id"] or "")
+                if paper_id is None:
+                    continue
+                metadata = card_metadata(row["meta"])
+                rank = (metadata is not None, bool(metadata and metadata["authors"]))
+                if paper_id not in cards or rank >= cards[paper_id][0]:
+                    cards[paper_id] = (rank, metadata)
+            self._cards = {paper_id: metadata for paper_id, (_, metadata) in cards.items()}
+        return self._cards
+
+    def _arxiv_metadata(self) -> dict[str, dict]:
+        """What arXiv answered for each paper the snapshot holds its answer for, in the
+        card's shape (`card_metadata`): only an answer that names a title."""
+        if self._arxiv is None:
+            self._arxiv = {}
+            for key, body in sorted(self.objects.items()):
+                match = _ARXIV_METADATA.fullmatch(key)
+                if match is None:
+                    continue
+                try:
+                    metadata = card_metadata(json.loads(body))
+                except ValueError:
+                    metadata = None
+                if metadata is not None:
+                    self._arxiv[match.group(1)] = metadata
+        return self._arxiv
+
     # --- the snapshot's archives ------------------------------------------------------
 
     def metadata(self, paper_id: str, version: int) -> dict | None:
         """The paper's metadata from its index documents (title, authors, year, arXiv
-        identifier, DOI, address), or None when the index holds none."""
+        identifier, DOI, address), else from the card v1 kept with a saved paper (title,
+        authors, year: `card_metadata`) when it names authors, else from what arXiv
+        answered (title, authors), else from a card without authors, or None when none
+        holds any."""
         for document in self.index_documents:
             if document.get("paperId") == paper_id and int(document.get("version", 0)) == version:
                 return document
-        return None
+        key = saved_paper_id(paper_id) or paper_id
+        card = self._saved_cards().get(key)
+        if card is not None and card["authors"]:
+            return card
+        return self._arxiv_metadata().get(key) or card
 
     def embedded(self, paper_id: str, version: int) -> bool:
         """Whether v1's index holds vectors for this version (whose provenance is never

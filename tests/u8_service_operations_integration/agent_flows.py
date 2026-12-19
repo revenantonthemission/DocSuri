@@ -57,6 +57,9 @@ class FakeTools:
     # The document-model references v1's paper versions hold, as `doc_model_refs` reads
     # them after a snapshot's dump (L1-37 as revised on 2026-12-16).
     refs: list[str] = field(default_factory=list)
+    # The arXiv identifiers v1's saved papers name, as `saved_paper_ids` reads them
+    # (your decision of 2026-12-19).
+    saved: list[str] = field(default_factory=list)
 
     def tables(self, database):
         self.calls.append(("tables", database))
@@ -77,6 +80,10 @@ class FakeTools:
     def doc_model_refs(self, database):
         self.calls.append(("doc-model-refs", database))
         return list(self.refs)
+
+    def saved_paper_ids(self, database):
+        self.calls.append(("saved-paper-ids", database))
+        return list(self.saved)
 
     def toc_tables(self, archive):
         self.calls.append(("toc", archive.name))
