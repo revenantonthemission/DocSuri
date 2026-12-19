@@ -121,6 +121,11 @@ class RuntimePin:
     programs: tuple[str, ...] = ()
     # The files the isolation check's files item watches, relative to the runtime's folder.
     config_files: tuple[str, ...] = ()
+    # The whole archive is the runtime: its programs start one another and load their
+    # libraries from their own folder, so every member is installed, not only `programs`.
+    whole: bool = False
+    # The system job that runs the runtime, restarted when phase 2 installs it again.
+    job: str | None = None
 
     @property
     def archive(self) -> str:
@@ -138,12 +143,18 @@ POSTGRESQL = RuntimePin(
     programs=("bin/postgres", "bin/pg_ctl", "bin/initdb", "bin/psql", "bin/pg_dump",
               "bin/pg_restore", "bin/pg_isready"),
 )
+# Ollama's archive is flat: `ollama`, the `llama-server` it starts for every model load
+# (looked for first beside `ollama`), `llama-quantize`, and the ggml and Metal libraries
+# and `mlx_metal_v*/` folders those load (Ollama's own `scripts/build_darwin.sh` at
+# v0.40.7). Found on this Mac on 2026-12-19: with `ollama` alone copied, the runtime
+# listed the pinned models but every load failed "llama-server binary not found".
 OLLAMA = RuntimePin(
     name="ollama", version="0.40.7",
     url="https://github.com/ollama/ollama/releases/download/v0.40.7/ollama-darwin.tgz",
     checksum="github-digest",
     checksum_url="https://api.github.com/repos/ollama/ollama/releases/tags/v0.40.7",
-    folder="ollama-0.40.7", programs=("ollama",),
+    folder="ollama-0.40.7", programs=("ollama", "llama-server"), whole=True,
+    job="org.docsuri.models",
 )
 CLOUDFLARED = RuntimePin(
     name="cloudflared", version="2026.10.3",
