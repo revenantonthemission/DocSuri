@@ -3860,3 +3860,175 @@ def test_roles_stopped_in_person_stay_stopped_and_pass_the_phase(tmp_path, monke
     stop_record_path(stage.ctx.paths, KEPT_STOPPED[0]).unlink()
     with pytest.raises(PhaseFailed, match=f"job-not-loaded:{KEPT_STOPPED[0]}"):
         phase.verify(stage.ctx)
+
+
+# --- 2026-12-19: Ollama's whole archive, the standing job's restart, a model that loads ---
+
+
+def test_phase_2_installs_ollamas_whole_archive_and_installs_it_again_when_a_part_is_missing(
+        stage):
+    """Found on the Mac on 2026-12-19: phase 2 had copied `ollama` alone out of its
+    archive, so the runtime listed the pinned models but every load failed for want of the
+    `llama-server` it starts beside itself. Every member is installed now; a recorded
+    runtime missing a pinned program is planned and installed again, by one rename that
+    takes the old folder away, and the models job running it is restarted."""
+    from docsuri_ops.arrangement import runtimes
+
+    paths, tools = stage.ctx.paths, stage.tools
+    applied(stage)
+    pin = runtimes.OLLAMA
+    folder = paths.runtimes / pin.folder
+    assert pin.whole and "llama-server" in pin.programs
+    for member, content in af.WHOLE_EXTRA.items():
+        assert (folder / member).read_bytes() == content
+    for program in pin.programs:
+        assert stat.S_ISREG((folder / program).lstat().st_mode)
+        assert stat.S_IMODE((folder / program).lstat().st_mode) == 0o755
+        assert tools.owner(folder / program) == stage.ctx.root_uid
+    assert tools.owner(folder / "mlx_metal_v3" / "libmlx.dylib") == stage.ctx.root_uid
+    entries = json.loads((paths.control / "arrangement-manifest.json").read_bytes())["files"]
+    assert {entry["path"] for entry in entries} >= {
+        f"runtimes/{pin.folder}/ollama", f"runtimes/{pin.folder}/llama-server"}
+    assert "org.docsuri.models" in tools.jobs
+    # An earlier installer's folder: `ollama` and its record, nothing else.
+    (folder / "llama-server").unlink()
+    (folder / "libggml-base.dylib").unlink()
+    (folder / "left-behind").write_bytes(b"not in the archive")
+    with pytest.raises(PhaseFailed, match="^runtime-program-missing:ollama$"):
+        RuntimesPhase().verify(stage.ctx)
+    planned = [change for change in Installer(stage.ctx).plan().as_dict()["changes"]
+               if change["target"] == str(folder)]
+    assert [change["difference"] for change in planned] == [
+        f"a pinned program missing -> ollama {pin.version} again"]
+    before = len(tools.calls)
+    applied(stage)
+    assert (folder / "llama-server").is_file() and (folder / "libggml-base.dylib").is_file()
+    assert not (folder / "left-behind").exists()
+    assert ("restart", "system/org.docsuri.models") in tools.calls[before:]
+    assert not list(paths.runtimes.glob(".ollama-*"))
+    RuntimesPhase().verify(stage.ctx)
+    # In place: nothing planned, nothing restarted.
+    assert not [change for change in Installer(stage.ctx).plan().as_dict()["changes"]
+                if change["target"] == str(folder)]
+    before = len(tools.calls)
+    applied(stage)
+    assert ("restart", "system/org.docsuri.models") not in tools.calls[before:]
+
+
+def test_a_whole_archive_missing_a_pinned_program_is_refused_and_the_runtime_kept(stage):
+    """An archive without one of its pinned programs fails phase 2 before anything is
+    moved: the folder in place and its record stay as they were."""
+    from docsuri_ops.arrangement import runtimes
+
+    paths, tools = stage.ctx.paths, stage.tools
+    applied(stage)
+    pin = runtimes.OLLAMA
+    folder = paths.runtimes / pin.folder
+    (folder / "llama-server").unlink()
+    short = af.tar_of({"ollama": b"\xcf\xfa\xed\xfe binary", **af.WHOLE_EXTRA})
+    tools.published.files[pin.url] = short
+    answer = json.loads(tools.published.files[pin.checksum_url])
+    answer["assets"][0]["digest"] = "sha256:" + hashlib.sha256(short).hexdigest()
+    tools.published.files[pin.checksum_url] = json.dumps(answer).encode()
+    record = (folder / ".docsuri-runtime.json").read_bytes()
+    outcome = Installer(stage.ctx).apply()
+    assert (outcome.failed, outcome.reason) == ("runtimes", "runtime-program-missing:ollama")
+    assert (folder / "ollama").is_file() and not (folder / "llama-server").exists()
+    assert (folder / ".docsuri-runtime.json").read_bytes() == record
+    assert not list(paths.runtimes.glob(".ollama-*"))
+
+
+def test_phase_2_restarts_a_loaded_standing_job_onto_its_new_interpreter_copy(stage):
+    """Found on the Mac on 2026-12-19: each apply copied the release's CPython again for
+    the standing job, which kept running the replaced copy; hours later macOS stopped
+    honouring that process's Full Disk Access, and the isolation check's Time Machine item
+    failed from then on. A new copy now restarts the loaded standing job onto it; a copy
+    already the release's restarts nothing."""
+    from docsuri_ops.arrangement.phases import STANDING_JOB
+
+    paths, tools = stage.ctx.paths, stage.tools
+    stage.ctx.release_tag, stage.ctx.stage_release = "v2.1.0", release_stager(stage)
+    applied(stage)
+    assert STANDING_JOB in tools.jobs
+    before = len(tools.calls)
+    applied(stage)
+    assert ("restart", f"system/{STANDING_JOB}") not in tools.calls[before:]
+    library = paths.releases / "v2.1.0" / ".python" / CPYTHON / "lib" / "libpython3.13.dylib"
+    library.write_bytes(b"libpython build 2")
+    before = len(tools.calls)
+    applied(stage)
+    restarted = [index for index, call in enumerate(tools.calls[before:])
+                 if call == ("restart", f"system/{STANDING_JOB}")]
+    assert len(restarted) == 1
+    assert (paths.standing_python / "lib" / "libpython3.13.dylib").read_bytes() == (
+        b"libpython build 2")
+
+
+@pytest.mark.parametrize("loads", [None, False])
+def test_phase_5_refuses_a_runtime_that_lists_the_pins_but_loads_no_model(stage, loads):
+    from docsuri_ops.arrangement.phases import ModelsTunnelPhase
+
+    applied(stage)
+    stage.ctx.model_loads = (lambda: False) if loads is False else None
+    with pytest.raises(PhaseFailed, match="^model-runtime-does-not-load$"):
+        ModelsTunnelPhase().verify(stage.ctx)
+    stage.ctx.model_loads = lambda: True
+    ModelsTunnelPhase().verify(stage.ctx)
+
+
+def _embedding_serve(answers):
+    """A loopback server answering each POST with the next (status, body) pair (the last
+    one repeats), keeping each request's body."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    pending, received = list(answers), []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - the standard library's name
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            status, body = pending.pop(0) if len(pending) > 1 else pending[0]
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            return None
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}/api/embed", received
+
+
+def test_the_load_probe_asks_for_one_embedding_of_the_search_model_until_it_answers():
+    from docsuri_ops.arrangement import installer as runtime_installer
+
+    missing = json.dumps({"error": "error starting llama-server: llama-server binary not "
+                                   "found"}).encode()
+    server, url, received = _embedding_serve([
+        (500, missing), (200, b"{}"), (200, json.dumps({"embeddings": [[0.1, 0.2]]}).encode())])
+    try:
+        assert runtime_installer.model_runtime_loads(url, seconds=10, sleep=lambda _: None)
+    finally:
+        server.shutdown()
+    assert received == [{"model": "bge-m3:latest", "input": "search"}] * 3
+
+
+def test_the_load_probe_answers_false_when_no_model_loads_within_its_bound():
+    from docsuri_ops.arrangement import installer as runtime_installer
+
+    server, url, _ = _embedding_serve([(500, b'{"error": "llama-server binary not found"}')])
+    times = iter(range(0, 1000))
+    try:
+        assert runtime_installer.model_runtime_loads(
+            url, seconds=3, sleep=lambda _: None, clock=lambda: next(times)) is False
+    finally:
+        server.shutdown()
+
+
+def test_production_context_wires_the_model_load_probe():
+    from docsuri_ops.arrangement import installer as runtime_installer
+
+    assert "model_runtime_loads" in runtime_installer.production_context.__code__.co_names

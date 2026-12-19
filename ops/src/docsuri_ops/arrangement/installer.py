@@ -1089,12 +1089,19 @@ def production_context(settings: dict, *, clock: Callable[[], dt.datetime]) -> I
     # Phase 5 asks the model runtime it has just started which models it serves (the
     # rehearsal of 2026-12-10 found this unset, so the empty default failed the pins).
     ctx.model_tags = model_runtime_tags
+    # ... and whether it runs the search model (2026-12-19: it listed the pins, yet every
+    # load failed for want of `llama-server`).
+    ctx.model_loads = model_runtime_loads
     return ctx
 
 
 DATABASE_READY_SECONDS = 60.0
 MODEL_RUNTIME_SECONDS = 90.0
 MODEL_RUNTIME_TAGS = "http://127.0.0.1:11434/api/tags"
+MODEL_RUNTIME_EMBED = "http://127.0.0.1:11434/api/embed"
+# The search model and the one word its re-pin embeds (`ModelsProducer`, `REPIN_WORD`).
+MODEL_LOAD_PROBE = {"model": "bge-m3:latest", "input": "search"}
+MODEL_LOAD_SECONDS = 30.0
 
 
 def wait_until(ready: Callable[[], bool], *, seconds: float, interval: float = 0.5,
@@ -1117,6 +1124,30 @@ def start_database_job(ctx: InstallContext, definition: Path) -> None:
     ctx.tools.bootstrap(definition)
     if not wait_until(ctx.database.ready, seconds=DATABASE_READY_SECONDS):
         raise PhaseFailed("database-not-ready")
+
+
+def model_runtime_loads(url: str = MODEL_RUNTIME_EMBED, *,
+                        seconds: float = MODEL_RUNTIME_SECONDS,
+                        sleep: Callable[[float], None] = time.sleep,
+                        clock: Callable[[], float] = time.monotonic) -> bool:
+    """Whether the model runtime on loopback loads the search model and answers one
+    embedding (`/api/embed`), asked until it does or `seconds` pass: a load starts the
+    runtime's `llama-server`, which `/api/tags` never does."""
+    body = json.dumps(MODEL_LOAD_PROBE).encode()
+
+    def answered() -> bool:
+        request = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request,  # noqa: S310 - loopback
+                                        timeout=MODEL_LOAD_SECONDS) as response:
+                value = json.loads(response.read(1 << 22))
+        except (OSError, ValueError):
+            return False
+        embeddings = value.get("embeddings") if isinstance(value, dict) else None
+        return isinstance(embeddings, list) and len(embeddings) == 1 and bool(embeddings[0])
+
+    return wait_until(answered, seconds=seconds, interval=1.0, clock=clock, sleep=sleep)
 
 
 def model_runtime_tags(url: str = MODEL_RUNTIME_TAGS, *,
