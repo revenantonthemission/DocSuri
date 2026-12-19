@@ -10,6 +10,13 @@ of 800 paragraph blocks of exactly 8,192 bytes (the chunk limit of your decision
 fixed vocabulary of 4,096 lowercase ASCII words, and `fullText` filled with the same
 words until the document `paper_import` measures is within 4 KiB of the 16 MiB limit.
 
+A chunk is also bounded by the search model's estimated tokens (`limits.BLOCK_TOKENS`,
+your decision of 2026-12-19), and 8,192 bytes of ASCII words are estimated well over it,
+so such a block would be split and the paper refused for its chunks. A block keeps its
+8,192 bytes as one chunk only in letters of four bytes that the tokenizer's NFKC reads as
+ASCII ones: the blocks' words are written in mathematical bold small letters
+(`bold_words`), the largest chunk the limits admit, so S4 still measures 800 of them.
+
 An overrun of the asserted bounds, or a refusal by the realm's own bounds, is a design
 question for the person about the headroom or the per-paper limits: never answered by
 raising a bound or importing a smaller paper. No account is made.
@@ -27,7 +34,12 @@ import pytest
 from psycopg import sql
 
 from backend.artifacts import PrivateArtifacts
-from backend.modules.corpus.limits import BLOCK_BYTES, PRODUCTION_LIMITS
+from backend.modules.corpus.limits import (
+    BLOCK_BYTES,
+    BLOCK_TOKENS,
+    PRODUCTION_LIMITS,
+    estimated_tokens,
+)
 from backend.modules.corpus.paper_import import PaperSource, convert
 from backend.u8_policy import PRODUCTION_OPERATIONS
 from docsuri_ops.arrangement.paths import REALM_DATABASES
@@ -59,6 +71,35 @@ def words(rng: random.Random, length: int) -> str:
     return text[:-1] + "a" if text.endswith(" ") else text
 
 
+# Mathematical bold small a-z (U+1D41A..U+1D433, no gaps): four bytes each, read by NFKC
+# as a-z, so a word is estimated as its ASCII spelling.
+BOLD = {letter: chr(0x1D41A + index) for index, letter in enumerate("abcdefghijklmnopqrstuvwxyz")}
+
+
+def bold_words(rng: random.Random, length: int) -> str:
+    """Exactly `length` UTF-8 bytes of vocabulary words in bold letters, ending in a
+    letter: whole bold words while one more fits, then a space and ASCII letters of the
+    next vocabulary word (one byte each) for the bytes left."""
+    parts, size = [], -1  # `size` is the joined text's bytes
+    while True:
+        word = "".join(BOLD[letter] for letter in rng.choice(VOCABULARY))
+        if size + 1 + len(word.encode()) > length:
+            break
+        parts.append(word)
+        size += 1 + len(word.encode())
+    if not parts:
+        return "".join(rng.choice(VOCABULARY) for _ in range(length))[:length]
+    left = length - size
+    if left == 1:  # a space alone would end the text: give back one bold letter
+        parts[-1] = parts[-1][:-1]
+        left += 4
+    text = " ".join(parts)
+    if left:
+        tail = "".join(rng.choice(VOCABULARY) for _ in range(left))[:left - 1]
+        text = f"{text} {tail}"
+    return text
+
+
 def paper_document(token: str, rng: random.Random, full_text: str) -> dict:
     return {
         "meta": {"paperId": f"u8-s4-{token}", "version": 1,
@@ -69,7 +110,7 @@ def paper_document(token: str, rng: random.Random, full_text: str) -> dict:
                                 "generatedAt": "2026-11-01T00:00:00Z"}},
         "fullText": full_text,
         "sections": [{"id": "s1", "title": "Body", "blocks": [
-            {"id": f"s1.p{index}", "type": "paragraph", "text": words(rng, BLOCK_BYTES)}
+            {"id": f"s1.p{index}", "type": "paragraph", "text": bold_words(rng, BLOCK_BYTES)}
             for index in range(BLOCKS)]}],
     }
 
@@ -118,11 +159,14 @@ def test_one_paper_at_the_production_limits_fits_inside_the_headroom(realm):
     assert all(word.isascii() and word.islower() and word.isalpha() for word in VOCABULARY)
     token = secrets.token_hex(4)
     document = build_paper(token)
-    # Every block is exactly the chunk limit, ending in a letter (batch-1d fix d).
+    # Every block is exactly the chunk limit, ending in a letter (batch-1d fix d), and
+    # within the token bound, so each is one chunk.
     blocks = document["sections"][0]["blocks"]
     assert len(blocks) == BLOCKS
     assert all(len(block["text"].encode()) == BLOCK_BYTES and block["text"][-1].isalpha()
                for block in blocks)
+    assert all(estimated_tokens(block["text"]) <= BLOCK_TOKENS for block in blocks)
+    assert len(convert(document, PRODUCTION_LIMITS)["chunks"]) == BLOCKS
     source = PaperSource(
         source_key=f"u8-s4-{token}", version=f"key:u8-s4-{token}@v1",
         title="S4 largest admitted paper", authors=("Synthetic Author",),

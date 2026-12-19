@@ -3,9 +3,9 @@
 Synthetic realms keep 20,000 elements, a depth of 128, 2 MiB of source and 256 chunks,
 and refuse a block over 8 KB. The production profile and the composed realm take 250,000
 elements, a depth of 256, 16 MiB and 800 chunks (written in batches by your decision of
-2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), and split a
-block over 8 KB at sentence boundaries into pieces that keep its anchor. A source beyond the
-limits is refused with the migration's misfit reason `exceeds-v2-limit`.
+2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), and split a block over
+8 KB or the search model's estimated tokens (your decision of 2026-12-19) at sentences into
+pieces that keep its anchor. A source beyond the limits is refused as `exceeds-v2-limit`.
 """
 
 from __future__ import annotations
@@ -496,3 +496,100 @@ def test_a_papers_chunks_are_written_in_batches_of_bounded_count_and_text():
         (0, 1), (1, 2), (2, 3)]
     wide = [{"text": "가" * (IMPORT_BATCH_TEXT_BYTES // 6)}] * 3  # 3 bytes a character
     assert import_batches(wide) == [(0, 2), (2, 3)]
+
+
+# 8. A chunk the search model takes whole: blocks split by estimated tokens -----------------
+# Your decision of 2026-12-19 ("split chunks by tokens"), after dry run 469ae4db: at its
+# 2,048-token context the search model refused a 4,518-byte chunk written almost wholly in
+# LaTeX, and that one refusal ended the run.
+
+FORMULA = "\\bm{w}_{k,i} = \\mu_{k}(i) \\sum_{\\ell} a_{\\ell k} \\psi_{\\ell,i} "
+PROSE = ("The diffusion strategy lets every agent combine the estimates of its neighbours, "
+         "which improves the steady-state deviation over non-cooperative schemes. ")
+
+
+def test_the_token_bound_leaves_an_eighth_of_the_search_models_context():
+    from backend.modules.corpus.limits import BLOCK_TOKENS, CONTEXT_TOKENS, CorpusLimits
+    from backend.modules.discovery.local_embedding import CONTEXT_TOKENS as EMBEDDER_CONTEXT
+
+    assert CONTEXT_TOKENS == EMBEDDER_CONTEXT == 2048
+    assert BLOCK_TOKENS == CONTEXT_TOKENS * 7 // 8 == 1792
+    assert PRODUCTION_LIMITS.block_tokens == BLOCK_TOKENS
+    assert SYNTHETIC_LIMITS.block_tokens is None  # every earlier realm bounds bytes only
+    for value in (0, 2, CONTEXT_TOKENS + 1, 1.5):
+        with pytest.raises(ValueError, match="token bound"):
+            CorpusLimits("x", 1, 1, 1, 1, True, value)
+
+
+def test_the_estimate_counts_pieces_by_its_rules():
+    from backend.modules.corpus.limits import estimated_tokens, word_tokens
+
+    # A run of lowercase letters or digits: one piece per two characters, at least one.
+    assert [word_tokens(word) for word in ("a", "of", "the", "networks", "2048")] == [
+        1, 1, 2, 4, 2]
+    # A capital, a symbol and any non-ASCII character: a piece each; a word that starts
+    # with a symbol: one more for its own leading piece.
+    assert [word_tokens(word) for word in ("ADMM", "CNNs", "αβ", "가나", "(i)")] == [
+        4, 4, 2, 2, 4]
+    assert word_tokens("\\bm{w}_{k,i}") == 12
+    # After the tokenizer's own NFKC normalisation: a mathematical letter is the letter.
+    assert word_tokens("\U0001d465\U0001d466") == word_tokens("xy") == 1
+    assert word_tokens("\ufb01nal") == word_tokens("final") == 3
+    # The model's two of its own, and a text's estimate is the sum of its words'.
+    assert estimated_tokens("") == 2
+    first, second = PROSE * 3, FORMULA * 3
+    assert estimated_tokens(f"{first} {second}") == (
+        estimated_tokens(first) + estimated_tokens(second) - 2)
+    # The 8 KB of prose the runtime took at 2,048 tokens on 2026-12-19 is estimated above
+    # that; the formulas refused there are estimated well above it.
+    prose, formulas = (PROSE * 60)[:8192], (FORMULA * 100)[:4518]
+    assert estimated_tokens(prose) > 2048 and estimated_tokens(formulas) > 3000
+
+
+def test_a_formula_dense_block_splits_into_pieces_within_the_token_bound():
+    from backend.modules.corpus.limits import BLOCK_TOKENS, estimated_tokens
+    from backend.modules.corpus.source_parser import chunks_from_document
+
+    text = (FORMULA * 100)[:4518].strip()
+    assert len(text.encode()) < BLOCK_BYTES < 2 * len(text.encode())
+    document = {"sections": [{"title": "Asynchronous Diffusion Networks", "blocks": [
+        {"id": "s3.2.list1", "type": "list", "items": [{"text": text}]},
+        {"id": "s3.2.p1", "type": "paragraph", "text": PROSE.strip()}]}]}
+    chunks = chunks_from_document(document, PRODUCTION_LIMITS)
+    formula = [chunk for chunk in chunks if chunk["anchor"] == "s3.2.list1"]
+    assert len(formula) == 3
+    assert [chunk["piece"] for chunk in formula] == [1, 2, 3]
+    assert all(estimated_tokens(chunk["text"]) <= BLOCK_TOKENS
+               and len(chunk["text"].encode()) <= BLOCK_BYTES for chunk in formula)
+    assert " ".join(chunk["text"] for chunk in formula).split() == text.split()
+    # An ordinary paragraph stays one chunk with its text as it was.
+    [paragraph] = [chunk for chunk in chunks if chunk["anchor"] == "s3.2.p1"]
+    assert paragraph["text"] == PROSE.strip() and "piece" not in paragraph
+    # Every earlier realm bounds bytes only, so the block stays whole there.
+    assert [chunk["text"] for chunk in chunks_from_document(document, SYNTHETIC_LIMITS)
+            if chunk["anchor"] == "s3.2.list1"] == [text]
+
+
+def test_long_prose_splits_at_sentences_within_both_bounds():
+    from backend.modules.corpus.limits import BLOCK_TOKENS, estimated_tokens
+
+    text = " ".join([PROSE.strip()] * 40)
+    pieces = PRODUCTION_LIMITS.pieces(text)
+    assert len(pieces) > 1 and " ".join(pieces).split() == text.split()
+    assert all(piece.endswith(".") for piece in pieces)  # sentence boundaries
+    assert all(estimated_tokens(piece) <= BLOCK_TOKENS for piece in pieces)
+    # Joined while they fit: two neighbours together would not.
+    assert all(estimated_tokens(f"{left} {right}") > BLOCK_TOKENS
+               for left, right in zip(pieces, pieces[1:], strict=False))
+
+
+def test_a_word_longer_than_a_piece_is_cut_by_characters_within_both_bounds():
+    from backend.modules.corpus.limits import BLOCK_TOKENS, estimated_tokens
+
+    # No white space at all: cut by characters, each weighing the characters its NFKC form
+    # has (the ligature U+FDFA is eighteen).
+    for word in ("\\" * 5000, "x" * 9000, "\ufdfa" * 300, "가" * 4000):
+        pieces = PRODUCTION_LIMITS.pieces(word)
+        assert len(pieces) > 1 and "".join(pieces) == word
+        assert all(estimated_tokens(piece) <= BLOCK_TOKENS
+                   and len(piece.encode()) <= BLOCK_BYTES for piece in pieces), word[:1]

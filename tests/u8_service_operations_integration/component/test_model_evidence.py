@@ -916,3 +916,90 @@ def test_a_state_read_that_raises_reads_unknown_for_every_breaker(
     assert events[-1]["errorType"] != "RuntimeError"  # the store's own error, by type
     events = events[:-1]
     assert {line["errorType"] for line in events} == {"RuntimeError"}
+
+
+# 11. One set of options for the search model, and an import's requests packed by size ------
+# Dry run 469ae4db (2026-12-19): the runtime refused one formula-dense chunk at its
+# 2,048-token context; the parser now splits a block by estimated tokens
+# (`test_corpus_limits.py`). Here: every request to the search model asks for the same
+# runner, and an import's requests stay within the runtime's byte bound.
+
+FORMULA = "\\bm{w}_{k,i} = \\mu_{k}(i) \\sum_{\\ell} a_{\\ell k} \\psi_{\\ell,i} "
+
+
+def formula_chunk(size: int) -> str:
+    """A chunk of `size` bytes written in LaTeX, as the refused one was."""
+    return (FORMULA * (size // len(FORMULA) + 1))[:size]
+
+
+def test_every_request_to_the_search_model_carries_one_set_of_options():
+    from backend.modules.corpus.limits import CONTEXT_TOKENS
+    from backend.modules.discovery.local_embedding import OPTIONS
+
+    assert OPTIONS == {"num_ctx": 2048, "num_thread": 2} and OPTIONS["num_ctx"] == (
+        CONTEXT_TOKENS)
+    standin = Runtime()
+    shared = runtime(standin)
+    embedder = LocalEmbeddings(shared, keep_alive=-1, query_seconds=2.0, batch=16)
+    embedder.embed_batches([f"chunk {i}" for i in range(3)])
+    embedder.embed_query("diffusion networks")
+    shared.pin_resident(EMBEDDING_MODEL)
+    embeds = standin.calls("/api/embed")
+    # The import, the query and the re-pin ask for one runner, so none reloads another.
+    assert len(embeds) == 3
+    assert [item["options"] for item in embeds] == [OPTIONS] * 3
+    assert {item.get("truncate") for item in embeds[:2]} == {False}
+
+
+def test_an_imports_requests_are_packed_by_size_and_keep_the_chunks_order():
+    from backend.modules.discovery.local_embedding import BATCH_BYTES
+    from backend.modules.summarization.model_runtime import EMBEDDING_REQUEST_BYTES
+
+    # Forty chunks of 4 KiB: sixteen a request would have been some 70 KiB of JSON.
+    chunks = [f"{i:03d} " + formula_chunk(4092) for i in range(40)]
+    standin = Runtime()
+    vectors = LocalEmbeddings(runtime(standin), keep_alive=-1, batch=16).embed_batches(chunks)
+    assert len(vectors) == 40
+    embeds = standin.calls("/api/embed")
+    assert [text for item in embeds for text in item["input"]] == chunks
+    assert all(1 <= len(item["input"]) <= 16 for item in embeds)
+    assert len(embeds) > 3  # not 16, 16, 8
+    for item in embeds:
+        assert sum(len(json.dumps(text).encode()) + 2 for text in item["input"]) <= BATCH_BYTES
+        assert len(json.dumps({**item, "keep_alive": -1}).encode()) <= EMBEDDING_REQUEST_BYTES
+    # Small chunks still go sixteen a request.
+    small = Runtime()
+    LocalEmbeddings(runtime(small), keep_alive=-1, batch=16).embed_batches(
+        [f"chunk {i}" for i in range(40)])
+    assert [len(item["input"]) for item in small.calls("/api/embed")] == [16, 16, 8]
+
+
+def test_any_one_chunk_however_it_encodes_fits_an_embedding_request():
+    from backend.modules.corpus.limits import BLOCK_BYTES
+    from backend.modules.discovery.local_embedding import BATCH_BYTES
+    from backend.modules.summarization.model_runtime import (
+        EMBEDDING_REQUEST_BYTES,
+        MAX_REQUEST_BYTES,
+        RequestTooLarge,
+        request_bytes,
+    )
+
+    assert (request_bytes(EMBEDDING_MODEL), request_bytes(GENERATION_MODEL)) == (
+        EMBEDDING_REQUEST_BYTES, MAX_REQUEST_BYTES) == (65536, 16384)
+    # Each byte of a block at worst a six-byte escape: a control character, or half of a
+    # four-byte character's surrogate pair.
+    worst = ["\x01" * BLOCK_BYTES, "\U0001d465" * (BLOCK_BYTES // 4), "\\" * BLOCK_BYTES]
+    assert [len(text.encode()) for text in worst] == [BLOCK_BYTES] * 3
+    assert [len(json.dumps(text).encode()) for text in worst] == [49154, 24578, 16386]
+    assert len(json.dumps(worst[0]).encode()) > BATCH_BYTES
+    standin = Runtime()
+    vectors = LocalEmbeddings(runtime(standin), keep_alive=-1, batch=16).embed_batches(
+        worst + ["after"])
+    assert len(vectors) == 4
+    # The control characters, over a batch's bytes, go alone; the next two together pass
+    # it, so they part; none is refused as too large.
+    assert [len(item["input"]) for item in standin.calls("/api/embed")] == [1, 1, 2]
+    # The research model's bound is unchanged.
+    with pytest.raises(RequestTooLarge):
+        runtime(Runtime()).infer(model=GENERATION_MODEL, body={
+            "model": GENERATION_MODEL, "messages": [{"role": "user", "content": "x" * 17000}]})
