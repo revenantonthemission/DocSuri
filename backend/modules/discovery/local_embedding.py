@@ -11,16 +11,15 @@ default. The production shape (U8 plan Step 21; P2, P3, BR6.11), on the shared r
   `EmbeddingTimeout` and search answers by words only with `semantic-search-unavailable`;
 - imports embedded in batches of at most `batch` chunks (16) and `BATCH_BYTES` of encoded
   text, one request each;
-- the model's whole trained context, `SEARCH_OPTIONS` (8,192 tokens), on every request, the
-  same options the models producer's re-pin sends, so the runtime never reloads the
-  resident model between them.
+- `OPTIONS` (a 2,048-token context, two threads) on every request, the same options the
+  models producer's re-pin sends, so the runtime never reloads the resident model
+  between them.
 
-Why the whole context (dry run 469ae4db, 2026-12-19): at 2,048 tokens Ollama refused a
-4,518-byte chunk written almost entirely in LaTeX (HTTP 400, "the input length exceeds the
-context length"; `truncate` is false, so nothing is cut silently), and that one refusal
-ended the run. A chunk is at most `corpus.limits.BLOCK_BYTES` (8,192) bytes, and each of
-the model's tokens covers at least one character, so a chunk fits in 8,192 tokens (short
-of a chunk made almost wholly of compatibility characters the tokenizer expands).
+A chunk fits the context because the parser splits a block at an estimate of these
+tokens (`corpus.limits.estimated_tokens`, `BLOCK_TOKENS`), your decision of 2026-12-19
+after dry run 469ae4db: at 2,048 tokens Ollama refused (HTTP 400, "the input length
+exceeds the context length"; `truncate` is false, so nothing is cut silently) a
+4,518-byte chunk written almost wholly in LaTeX, and that one refusal ended the run.
 """
 
 from __future__ import annotations
@@ -34,13 +33,13 @@ from docsuri_ops.local_models import LocalModelRuntime, ModelUnavailable
 MODEL = "bge-m3:latest"
 DIMENSIONS = 1024
 SEMANTIC_UNAVAILABLE = "semantic-search-unavailable"
-# U1's owned runtime admits exactly these options (`docsuri_ops.local_models.validate_request`).
-BUILT_OPTIONS = {"num_ctx": 2048, "num_thread": 2}
-# The resident search model's options: bge-m3's whole trained context. Every request to it
-# carries them, its re-pin included (`producers.OllamaTags.repin`,
+# Every request's options, U1's owned runtime's contract (`local_models.validate_request`)
+# and the resident model's alike. The re-pin sends them too (`producers.OllamaTags.repin`,
 # `SharedModelRuntime.pin_resident`): a request whose runner options differ makes Ollama
-# load the model again.
-SEARCH_OPTIONS = {"num_ctx": 8192, "num_thread": 2}
+# load the model again. The parser keeps a chunk's estimated tokens under this context
+# (`corpus.limits.BLOCK_TOKENS`).
+OPTIONS = {"num_ctx": 2048, "num_thread": 2}
+CONTEXT_TOKENS = OPTIONS["num_ctx"]
 # One import request's texts, JSON-encoded, stay under this many bytes, unless one chunk
 # alone is larger (it is then sent alone); the shared runtime's own bound for an embedding
 # request (`model_runtime.EMBEDDING_REQUEST_BYTES`) holds any one chunk.
@@ -64,9 +63,8 @@ class LocalEmbeddings:
             raise ValueError("query embedding bound outside policy")
         self.runtime, self.keep_alive = runtime, keep_alive
         self.query_seconds, self.batch = query_seconds, batch
-        # The resident model (the shared runtime) is asked with its re-pin's options and
-        # packed by size; U1's owned runtime keeps its own contract.
-        self.options = dict(SEARCH_OPTIONS if keep_alive == -1 else BUILT_OPTIONS)
+        # On the shared runtime (the resident model) an import is packed by size too;
+        # U1's owned runtime keeps its own count-only contract.
         self.batch_bytes = BATCH_BYTES if keep_alive == -1 else None
 
     def embed(self, texts: list[str], *, work_deadline: float | None = None) -> list[list[float]]:
@@ -84,7 +82,7 @@ class LocalEmbeddings:
                 "input": texts,
                 "truncate": False,
                 "keep_alive": self.keep_alive,
-                "options": dict(self.options),
+                "options": dict(OPTIONS),
             },
             **options,
         )

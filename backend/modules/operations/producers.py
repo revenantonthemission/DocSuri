@@ -1049,15 +1049,15 @@ class OllamaTags:
         """Repeat a one-word embedding, as performance-design.md says the search probe
         does: an empty input may return without computing anything, so the word makes
         the runtime run the model it is asked to keep resident. It carries the embedder's
-        own options (`local_embedding.SEARCH_OPTIONS`): a re-pin with other runner options
-        would make the runtime load the model again, here and at the next search."""
-        from backend.modules.discovery.local_embedding import SEARCH_OPTIONS
+        own options (`local_embedding.OPTIONS`): a re-pin with other runner options would
+        make the runtime load the model again, here and at the next search."""
+        from backend.modules.discovery.local_embedding import OPTIONS
         from backend.u8_provider_probes import REPIN_SECONDS
 
         def post(client) -> None:
             client.post("/api/embed", json={"model": model, "input": REPIN_WORD,
                                             "keep_alive": keep_alive,
-                                            "options": dict(SEARCH_OPTIONS)},
+                                            "options": dict(OPTIONS)},
                         ).raise_for_status()
 
         self._bounded(REPIN_SECONDS, post)

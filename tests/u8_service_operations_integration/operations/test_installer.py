@@ -4014,18 +4014,18 @@ def test_the_load_probe_asks_for_one_embedding_of_the_search_model_until_it_answ
     finally:
         server.shutdown()
     assert received == [{"model": "bge-m3:latest", "input": "search",
-                         "options": {"num_ctx": 8192, "num_thread": 2}}] * 3
+                         "options": {"num_ctx": 2048, "num_thread": 2}}] * 3
 
 
 def test_the_load_probe_loads_the_search_model_with_the_embedders_own_options():
     """The installer keeps its own copy (it imports no backend module); the copy must be
     the embedder's, or the probe would load a runner the first search loads again."""
-    from backend.modules.discovery.local_embedding import MODEL, SEARCH_OPTIONS
+    from backend.modules.discovery.local_embedding import MODEL, OPTIONS
     from backend.modules.operations.producers import REPIN_WORD
     from docsuri_ops.arrangement import installer as runtime_installer
 
     assert runtime_installer.MODEL_LOAD_PROBE == {
-        "model": MODEL, "input": REPIN_WORD, "options": SEARCH_OPTIONS}
+        "model": MODEL, "input": REPIN_WORD, "options": OPTIONS}
 
 
 def test_the_load_probe_answers_false_when_no_model_loads_within_its_bound():

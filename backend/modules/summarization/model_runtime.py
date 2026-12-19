@@ -60,7 +60,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import httpx
-from backend.modules.discovery.local_embedding import SEARCH_OPTIONS
+from backend.modules.discovery.local_embedding import OPTIONS as EMBEDDING_OPTIONS
 from backend.modules.summarization.local_assistant import GroundedLocalAssistant
 from backend.modules.summarization.local_result import encode_result
 from backend.modules.summarization.worker import ExecutionRefused, PreparedExecution
@@ -409,7 +409,7 @@ class SharedModelRuntime:
         self._verify(model, TAGS_SECONDS)
         # The embedder's own options, so the runtime keeps the runner it loads here.
         body = {"model": model, "input": [], "keep_alive": KEEP_ALIVE[model],
-                "options": dict(SEARCH_OPTIONS)}
+                "options": dict(EMBEDDING_OPTIONS)}
         self._call(ENDPOINTS[model], body, TAGS_SECONDS)
 
 

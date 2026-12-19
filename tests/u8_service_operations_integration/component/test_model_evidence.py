@@ -918,28 +918,11 @@ def test_a_state_read_that_raises_reads_unknown_for_every_breaker(
     assert {line["errorType"] for line in events} == {"RuntimeError"}
 
 
-# 11. The search model's whole context, and an import's requests packed by size ----------
-# Dry run 469ae4db (2026-12-19): at `num_ctx` 2,048 the runtime refused (HTTP 400) one
-# 4,518-byte chunk written almost wholly in LaTeX, and that one refusal ended the run.
-
-
-class ContextRuntime(Runtime):
-    """The stand-in, refusing as Ollama does an embedding input longer than the request's
-    `num_ctx` (with `truncate` false), its length counted as one token per character:
-    every token of the model covers at least one character, so this is the most a text
-    can need."""
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/embed":
-            body = json.loads(request.content)
-            context = body.get("options", {}).get("num_ctx", 2048)
-            if body.get("truncate") is False and any(
-                    len(text) > context for text in body["input"]):
-                self.requests.append(request)
-                return httpx.Response(400, json={
-                    "error": "the input length exceeds the context length"})
-        return super().handle(request)
-
+# 11. One set of options for the search model, and an import's requests packed by size ------
+# Dry run 469ae4db (2026-12-19): the runtime refused one formula-dense chunk at its
+# 2,048-token context; the parser now splits a block by estimated tokens
+# (`test_corpus_limits.py`). Here: every request to the search model asks for the same
+# runner, and an import's requests stay within the runtime's byte bound.
 
 FORMULA = "\\bm{w}_{k,i} = \\mu_{k}(i) \\sum_{\\ell} a_{\\ell k} \\psi_{\\ell,i} "
 
@@ -949,11 +932,12 @@ def formula_chunk(size: int) -> str:
     return (FORMULA * (size // len(FORMULA) + 1))[:size]
 
 
-def test_every_request_to_the_resident_search_model_carries_its_whole_context():
-    from backend.modules.discovery.local_embedding import BUILT_OPTIONS, SEARCH_OPTIONS
+def test_every_request_to_the_search_model_carries_one_set_of_options():
+    from backend.modules.corpus.limits import CONTEXT_TOKENS
+    from backend.modules.discovery.local_embedding import OPTIONS
 
-    assert SEARCH_OPTIONS == {"num_ctx": 8192, "num_thread": 2}
-    assert BUILT_OPTIONS == {"num_ctx": 2048, "num_thread": 2}
+    assert OPTIONS == {"num_ctx": 2048, "num_thread": 2} and OPTIONS["num_ctx"] == (
+        CONTEXT_TOKENS)
     standin = Runtime()
     shared = runtime(standin)
     embedder = LocalEmbeddings(shared, keep_alive=-1, query_seconds=2.0, batch=16)
@@ -963,34 +947,8 @@ def test_every_request_to_the_resident_search_model_carries_its_whole_context():
     embeds = standin.calls("/api/embed")
     # The import, the query and the re-pin ask for one runner, so none reloads another.
     assert len(embeds) == 3
-    assert [item["options"] for item in embeds] == [SEARCH_OPTIONS] * 3
-    # U1's owned runtime keeps its own contract (`local_models.validate_request`).
-    assert LocalEmbeddings(shared).options == BUILT_OPTIONS
-
-
-def test_a_formula_dense_chunk_the_old_context_refused_is_embedded_whole():
-    from backend.modules.corpus.limits import BLOCK_BYTES
-    from backend.modules.summarization.model_runtime import RuntimeRefused
-
-    refused = formula_chunk(4518)
-    assert len(refused.encode()) == 4518 and len(refused) > 2048
-    # The old request: refused, as the dry run was.
-    old = ContextRuntime()
-    shared = runtime(old)
-    with pytest.raises(RuntimeRefused) as caught:
-        shared.infer(model=EMBEDDING_MODEL, body={
-            "model": EMBEDDING_MODEL, "input": [refused], "truncate": False,
-            "options": {"num_ctx": 2048, "num_thread": 2}})
-    assert caught.value.status == 400
-    # Now: that chunk, and a chunk of the largest size a block may have, embed whole.
-    standin = ContextRuntime()
-    largest = formula_chunk(BLOCK_BYTES)
-    vectors = LocalEmbeddings(runtime(standin), keep_alive=-1, batch=16).embed_batches(
-        ["a short chunk", refused, largest])
-    assert len(vectors) == 3
-    assert [text for item in standin.calls("/api/embed") for text in item["input"]] == [
-        "a short chunk", refused, largest]
-    assert {item["truncate"] for item in standin.calls("/api/embed")} == {False}
+    assert [item["options"] for item in embeds] == [OPTIONS] * 3
+    assert {item.get("truncate") for item in embeds[:2]} == {False}
 
 
 def test_an_imports_requests_are_packed_by_size_and_keep_the_chunks_order():

@@ -903,12 +903,12 @@ def test_the_runtime_source_reads_tags_and_repins_with_keep_alive_minus_one():
     body = json.loads(requests[-1].content)
     assert requests[-1].url.path == "/api/embed"
     assert body == {"model": "bge-m3:latest", "input": "search", "keep_alive": -1,
-                    "options": {"num_ctx": 8192, "num_thread": 2}}
+                    "options": {"num_ctx": 2048, "num_thread": 2}}
     # The embedder's own options: a re-pin with others would make the runtime load the
     # search model again, here and at the next search (dry run 469ae4db, 2026-12-19).
-    from backend.modules.discovery.local_embedding import SEARCH_OPTIONS
+    from backend.modules.discovery.local_embedding import OPTIONS
 
-    assert body["options"] == SEARCH_OPTIONS
+    assert body["options"] == OPTIONS
     # A one-word embedding (performance-design.md:122), never an empty input.
     assert len(body["input"].split()) == 1
     assert str(requests[0].url).startswith("http://127.0.0.1:11434/")
