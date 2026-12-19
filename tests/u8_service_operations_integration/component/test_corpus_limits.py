@@ -3,10 +3,9 @@
 Synthetic realms keep 20,000 elements, a depth of 128, 2 MiB of source and 256 chunks,
 and refuse a block over 8 KB. The production profile and the composed realm take 250,000
 elements, a depth of 256, 16 MiB and 800 chunks (written in batches by your decision of
-2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), and split a
-block over 8 KB, or over the search model's estimated tokens (your decision of 2026-12-19),
-at sentence boundaries into pieces that keep its anchor. A source beyond the limits is
-refused with the migration's misfit reason `exceeds-v2-limit`.
+2026-12-17, which replaces L1-74's lowered limit and L1-81's N = 200), and split a block over
+8 KB or the search model's estimated tokens (your decision of 2026-12-19) at sentences into
+pieces that keep its anchor. A source beyond the limits is refused as `exceeds-v2-limit`.
 """
 
 from __future__ import annotations
