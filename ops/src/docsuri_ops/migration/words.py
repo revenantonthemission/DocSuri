@@ -473,6 +473,14 @@ def _wiring_reason(error: Exception) -> str:
     return getattr(error, "reason", None) or str(error)
 
 
+def production_inventory_evidence(paths) -> Path:
+    """Where `inventory take` keeps an export's counts on this Mac: beside the operator's
+    other evidence (`control/effects/operator/evidence`, the folder your login account
+    owns, where the parity reports are), never under `profile/`, which only v2's service
+    account can enter (`take` was refused there with a PermissionError, 2026-12-20)."""
+    return paths.effects / "operator" / "evidence" / "inventory"
+
+
 def _words(kind: str, args, clock):
     """The words and the ledger to close, over the realm or, in person, this Mac."""
     from backend.modules.operations.migration_records import MisfitDecisions
@@ -518,7 +526,7 @@ def _words(kind: str, args, clock):
             raise Refused("POLICY_UNRESOLVED", _wiring_reason(refused)) from None
         inventory = ConsumerInventory(
             ledger, window_seconds=PRODUCTION_OPERATIONS.consumer_window_seconds, clock=clock,
-            evidence=ArrangementPaths().profile / "evidence" / "inventory")
+            evidence=production_inventory_evidence(ArrangementPaths()))
         return InventoryWords(inventory, in_person,
                               cutover=_machine(ledger, PRODUCTION_OPERATIONS, clock)), ledger
     from backend.modules.operations.ledger import Ledger

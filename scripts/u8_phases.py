@@ -1189,10 +1189,20 @@ def run_performance(runner, path: Path) -> dict:
     evidence["build"] = release_build(runner) if released else build_assets(runner, started)
     measured = runner.RUN / "perf-browser.json"
     measured.unlink(missing_ok=True)
+    horizon = read_horizon(runner, value)
     companion_log = runner.RUN / f"u8-realm-performance-{time.time_ns()}.log"
     companion = start_realm(runner, path, companion_log, staged=False)
     offsets: dict[str, int] = {}
     try:
+        # `start_realm` returns once the host is alive; the browser and the users meet
+        # it only once it answers ready with every required capability observed by this
+        # realm's own rows (the serve phase's rows are stale by then, and every route
+        # stays disabled until the producers renew: the Mac's first release run, 12-20).
+        evidence["readySeconds"] = wait_ready_afresh(
+            runner, value, companion, horizon, time.monotonic(),
+            started + runner.PHASE_SECONDS)
+        if evidence["readySeconds"] is None:
+            raise runner.Refused("the served realm was not ready afresh before the browser")
         # NFR8.2 and NFR8.5 from a real browser first; its search request's shape is what
         # the 20 users then send.
         browser = run_child(runner, "performance-browser",
