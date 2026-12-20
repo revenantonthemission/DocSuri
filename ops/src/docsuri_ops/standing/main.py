@@ -10,7 +10,8 @@ platform only through PlatformControl's bound operations and the fixed programs:
   PlatformControl evidence for the backup volume (which `storage.capacity` reads
   through the service account's bounded evidence reader); when the volume check passes
   again after failing, the disposal pass runs;
-- **isolation**: `platform.isolation.check` through PlatformControl, every 5 minutes;
+- **isolation**: `platform.isolation.check` through PlatformControl, every 5 minutes,
+  each pass first settling the earlier checks whose outcome stayed unknown;
 - **backup** (`ScheduledRecovery.backup`): at 04:00, after settling what an interrupted
   turn left open, a `backup.create` request from the schedule, admitted and run as
   Workflow 5 (its set, then its ledger copy), the backup ping, then the disposal pass; a
@@ -390,13 +391,37 @@ def start_watch(parts: StandingParts) -> None:
         parts.start_watch.start()
 
 
+ISOLATION_TARGET = "isolation"
+
+
+def settle_unknown_checks(operator) -> list[dict]:
+    """The standing job's earlier isolation checks whose outcome stayed unknown (a check
+    cut off at its deadline, or a job stopped in the middle of one), settled from their
+    target (`reconcile_unresolved`): nothing runs again. Each slot's check has its own
+    key, so no later check replays one, and only the actor that bound a check may settle
+    it; left unsettled, every one would count among PlatformControl's unresolved
+    outcomes, which hold `platform.status` degraded and `operations.cutover` unavailable
+    (`cutover-effect-unknown`) and keep its incident open. A store or driver that refuses
+    leaves the rest for the next pass; the check runs either way."""
+    from docsuri_ops.platform_control.errors import ControlError
+    from docsuri_ops.u8_platform.drivers import DriverRefused
+    from docsuri_ops.u8_platform.u8_protocols import reconcile_unresolved
+
+    try:
+        return reconcile_unresolved(operator, ISOLATION_TARGET)
+    except (ControlError, DriverRefused, OSError, ValueError):
+        return []
+
+
 def isolation_lane(operator) -> Callable[[dt.datetime], str]:
-    """`platform.isolation.check` through PlatformControl, one per 5-minute slot."""
+    """`platform.isolation.check` through PlatformControl, one per 5-minute slot, after
+    settling the earlier checks whose outcome stayed unknown (`settle_unknown_checks`)."""
 
     def run(now: dt.datetime) -> str:
+        settle_unknown_checks(operator)
         key = f"standing-isolation:{slot_of(now):%Y%m%dT%H%M}"
-        receipt = operator.execute("platform.isolation.check", "isolation", {"via": "standing"},
-                                   key=key)
+        receipt = operator.execute("platform.isolation.check", ISOLATION_TARGET,
+                                   {"via": "standing"}, key=key)
         return "isolation-checked" if receipt.get("outcome") == "succeeded" else (
             "isolation-not-checked")
 

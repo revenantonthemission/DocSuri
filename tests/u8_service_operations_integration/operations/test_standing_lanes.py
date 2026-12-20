@@ -1338,17 +1338,63 @@ def test_the_agent_status_evidence_names_only_files_the_ledger_does_not_record(l
                 "cataloguedCount"} & set(recorded[-1])
 
 
+def _checker(execute, unresolved=(), reconcile=None):
+    """An isolation lane's operator stand-in: its store lists `unresolved` receipts."""
+    routine = str(uuid4())
+    store = SimpleNamespace(promote_in_flight=lambda: 0,
+                            list_unresolved=lambda actor, authority: [
+                                {**item, "authorityRef": item.get("authorityRef", routine)}
+                                for item in unresolved])
+    return SimpleNamespace(execute=execute, store=store, actor="_docsuri_u8_scheduler",
+                           authorities={"routine": routine},
+                           reconcile=reconcile or (lambda operation_id: {}))
+
+
 def test_the_isolation_lane_runs_platformcontrols_bound_check(clock):
     calls = []
-    operator = SimpleNamespace(execute=lambda *args, key: calls.append((args, key)) or {
+    operator = _checker(lambda *args, key: calls.append((args, key)) or {
         "outcome": "succeeded"})
     assert isolation_lane(operator)(clock()) == "isolation-checked"
     (operation, target, inputs), key = calls[0]
     assert (operation, target, inputs) == ("platform.isolation.check", "isolation",
                                            {"via": "standing"})
     assert key.startswith("standing-isolation:") and len(key) <= 128
-    refused = SimpleNamespace(execute=lambda *args, key: {"outcome": "failed"})
+    refused = _checker(lambda *args, key: {"outcome": "failed"})
     assert isolation_lane(refused)(clock()) == "isolation-not-checked"
+
+
+def test_the_isolation_lane_settles_its_unknown_checks_before_the_next(clock):
+    """Each slot's check has its own key, so an earlier one whose outcome stayed unknown
+    is settled from its target before the next runs: only this actor's, only the
+    isolation target's; a store that refuses leaves it for the next pass, and the check
+    runs either way."""
+    from docsuri_ops.platform_control.errors import ControlError
+
+    events = []
+    unresolved = [
+        {"operationId": "check-1", "targetId": "isolation"},
+        {"operationId": "check-2", "targetId": "isolation"},
+        {"operationId": "copy-1", "targetId": "ledger-copy"},
+        {"operationId": "theirs", "targetId": "isolation", "authorityRef": str(uuid4())},
+    ]
+    operator = _checker(
+        lambda *args, key: events.append(("execute", args[1])) or {"outcome": "succeeded"},
+        unresolved,
+        lambda operation_id: events.append(("reconcile", operation_id)) or {
+            "operationId": operation_id, "reconciliationState": "reconciled-not-applied"})
+    assert isolation_lane(operator)(clock()) == "isolation-checked"
+    assert events == [("reconcile", "check-1"), ("reconcile", "check-2"),
+                      ("execute", "isolation")]
+
+    def refuse(operation_id):
+        raise ControlError("CONFLICT", "the store refused")
+
+    events.clear()
+    refusing = _checker(
+        lambda *args, key: events.append(("execute", args[1])) or {"outcome": "succeeded"},
+        unresolved, refuse)
+    assert isolation_lane(refusing)(clock()) == "isolation-checked"
+    assert events == [("execute", "isolation")]
 
 
 def test_the_realm_wiring_composes_every_lane(tmp_path, realm, clock, ledger):

@@ -135,7 +135,12 @@ on the workers' next watcher pass (every 60 s) as `capability-available`, once e
 capability it names is observed available again and every recovery it links succeeded;
 an abort's or a rollback's incident never resolves this way. novelty and research stay
 degraded (`model-runtime-waiting`), and their incidents open, until `readiness-evidence`
-records the `research` purpose from a `research-review` you have read. To list the
+records the `research` purpose from a `research-review` you have read.
+`operations.cutover` (not on `/health/ready`) is unavailable with
+`cutover-effect-unknown` while any PlatformControl outcome stays unknown; the
+standing job settles its own isolation checks whose outcome stayed unknown at the
+start of each 5-minute pass, so that incident resolves within a few minutes of the
+standing job starting on a release that has this. To list the
 ledger's incidents in person:
 `echo '{"kind": "service-incident", "limit": 100}' | sudo -k -u _docsuri_v2 /Library/DocSuri/release/ops/bin/docsuri-ledger read`.
 
