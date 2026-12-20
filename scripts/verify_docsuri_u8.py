@@ -892,7 +892,7 @@ def setup(path: Path) -> dict:
         "maintenancePort": MAINTENANCE_PORT,
         "createdAt": now,
         "expiresAt": now + 86400,
-        "sourceSha": require(["git", "rev-parse", "HEAD"]).stdout.strip(),
+        "sourceSha": source_sha(),
         "locks": {name: digest(ROOT / name) for name in LOCKS},
         "policy": POLICY,
         "fixtureAccounts": [],
@@ -968,6 +968,17 @@ def start_native(value: dict, password: str) -> None:
                     "native database startup failed; owned resources preserved"
                 ) from failure
             time.sleep(0.5)
+
+
+def source_sha() -> str:
+    """The commit this tree holds: a release folder's from its identity file (the folder
+    is root's, and git refuses a repository another account owns, "dubious ownership", to
+    the login account the release's performance phase runs as: the Mac's first release
+    run, 2026-12-19); a development tree's from `git rev-parse HEAD`."""
+    identity = release_identity(ROOT)
+    if identity is not None:
+        return identity["commit"]
+    return require(["git", "rev-parse", "HEAD"]).stdout.strip()
 
 
 def stop_native() -> None:
@@ -3108,10 +3119,23 @@ def stop_database(value: dict) -> None:
         raise Refused("database stop was not acknowledged; directory retained")
 
 
+# `lsof` is outside the phases' clean PATH on macOS (`/usr/sbin`); the runners' is on it.
+LSOF = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
+
+
+def require_unopened(root: Path) -> None:
+    """No process holds a file under `root` open: `lsof +D` answers 1 with no output."""
+    opened = command([LSOF, "+D", str(root)], timeout=60)
+    if opened.returncode != 1 or opened.stdout.strip():
+        raise Refused("owned directory is in use or custody could not be checked")
+
+
 def archive_owned(path: Path) -> dict:
     """Every check first, then an acknowledged database stop, then the rename of the run
     root aside. Nothing is deleted: the stopped container, its volume and every file are
-    kept, so the next `setup` starts a fresh realm beside the preserved one."""
+    kept, so the next `setup` starts a fresh realm beside the preserved one. On the native
+    database, whose data folder is in the run root, the open-file check follows the
+    stop."""
     value = archive_identity(path)
     require_resources(value)
     if (RUN / "v1" / "supervisor.json").exists():
@@ -3124,17 +3148,24 @@ def archive_owned(path: Path) -> dict:
     instances = [] if native(value) else remove_production_instances()
     # Package G3: the peer map proof's scratch container, likewise.
     proofs = [] if native(value) else remove_peer_proofs()
-    opened = command(["lsof", "+D", str(RUN)], timeout=10)
-    if opened.returncode != 1 or opened.stdout.strip():
-        raise Refused("owned directory is in use or custody could not be checked")
+    if not native(value):
+        require_unopened(RUN)
     check_preservation_inventory(RUN)
     check_preservation_database(value)
     destination = RUN.with_name(f"{PRESERVED_PREFIX}{value['runId']}-{secrets.token_hex(4)}")
     if destination.exists() or destination.is_symlink():
         raise Refused("preservation destination exists")
     require_resources(value)
-    keys_deleted = delete_key_files(RUN)
-    stop_database(value)
+    if native(value):
+        # The native server's data folder is in the run root, so the server holds it open
+        # until it stops: the folder's check follows the stop, and the key files go once
+        # it passed (the Mac's first release run, 2026-12-20).
+        stop_database(value)
+        require_unopened(RUN)
+        keys_deleted = delete_key_files(RUN)
+    else:
+        keys_deleted = delete_key_files(RUN)
+        stop_database(value)
     try:
         os.rename(RUN, destination)
     except OSError:

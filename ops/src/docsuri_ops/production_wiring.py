@@ -1574,7 +1574,8 @@ def release_platform(*, paths: ArrangementPaths | None = None):
     def performance(folder: Path, commit: str) -> dict:
         return release_performance(folder, commit, operator=operator_name,
                                    checkout=operator_checkout(paths),
-                                   inventory=v1_inventory(ledger))
+                                   inventory=v1_inventory(ledger),
+                                   node=operator_node(paths))
 
     # The release command runs as root, which the backup agent refuses: its backup after
     # writes stop and its ledger copy go through your login's own in-person grant (your
@@ -1700,12 +1701,28 @@ def operator_checkout(paths: ArrangementPaths) -> Path:
     return Path(checkout)
 
 
+def operator_node(paths: ArrangementPaths) -> Path:
+    """The Node.js your checkout's Playwright runs on, as the installation's settings name
+    it (`control/installation.json`, `operatorNode`, the absolute path `command -v node`
+    prints in your login shell): the phase's PATH is otherwise `/usr/bin:/bin`, where macOS
+    has no `node`, and the browser step ended `node: not found` (2026-12-20)."""
+    value = _read_public_json(paths.control / "installation.json") or {}
+    node = value.get("operatorNode")
+    if not isinstance(node, str) or not Path(node).is_absolute():
+        raise WiringRefused("operator-node-unconfigured")
+    if not Path(node).is_file() or not os.access(node, os.X_OK):
+        raise WiringRefused("operator-node-unusable")
+    return Path(node)
+
+
 def release_performance(folder: Path, commit: str, *, operator: str, checkout: Path,
-                        inventory: dict | None, run: Callable = subprocess.run) -> dict:
+                        inventory: dict | None, node: Path,
+                        run: Callable = subprocess.run) -> dict:
     """Step 3 as your login account (cicd-pipeline § 5.2; your decision of 2026-10-24):
     your checkout checked (the release's commit, a clean tree, the same lockfile), then
     the release's `release-performance` phase on the native database, with v1's rate from
-    the newest consumer inventory beside it (the person's decision of 2026-10-24)."""
+    the newest consumer inventory beside it (the person's decision of 2026-10-24) and
+    `node`'s folder first on the phase's PATH."""
     from docsuri_ops.release import checkout_checks, performance_command
 
     def git(arguments: list[str]) -> tuple[int, str]:
@@ -1714,8 +1731,10 @@ def release_performance(folder: Path, commit: str, *, operator: str, checkout: P
         return completed.returncode, completed.stdout.decode("utf-8", "replace")
 
     checkout_checks(checkout, commit=commit, folder=folder, git=git)
-    variables = {} if inventory is None else {
-        V1_INVENTORY_ENV: json.dumps(inventory, sort_keys=True, separators=(",", ":"))}
+    variables = {"PATH": f"{node.parent}:/usr/bin:/bin"}
+    if inventory is not None:
+        variables[V1_INVENTORY_ENV] = json.dumps(inventory, sort_keys=True,
+                                                 separators=(",", ":"))
     completed = run(performance_command(folder, operator=operator, checkout=checkout,
                                         variables=variables),
                     capture_output=True, timeout=7200, check=False, cwd=folder,

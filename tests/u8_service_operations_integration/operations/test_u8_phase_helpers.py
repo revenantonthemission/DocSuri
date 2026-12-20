@@ -570,6 +570,9 @@ def performance_ready(phases, monkeypatch, tmp_path, *, load=None, versions=None
     monkeypatch.setattr(phases, "build_assets", lambda runner_, at: {"exitCode": 0})
     monkeypatch.setattr(phases, "release_build", lambda runner_: {"source": "release-dist"})
     monkeypatch.setattr(phases, "start_realm", lambda runner_, path, log, *, staged: Realm())
+    monkeypatch.setattr(phases, "read_horizon", lambda runner_, value: 7)
+    monkeypatch.setattr(phases, "wait_ready_afresh",
+                        lambda runner_, value, process, horizon, begun, deadline: 3.5)
     monkeypatch.setattr(phases, "load", loaded)
     return seen
 

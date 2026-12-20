@@ -1685,9 +1685,10 @@ def test_step_3_runs_the_release_phase_as_your_login_account(tmp_path):
     checkout, folder = checkout_pair(tmp_path)
     commit = "c" * 40
     git = Git(commit)
+    node = tmp_path / "nvm" / "bin" / "node"
     inventory = {"inventoryId": "i", "peakRequestsPerSecond": 0.5}
     result = wiring.release_performance(folder, commit, operator="revenant", checkout=checkout,
-                                        inventory=inventory, run=git)
+                                        inventory=inventory, node=node, run=git)
     assert result == {"passed": True, "v1Inventory": inventory}
     phase, options = git.argvs[-1]
     assert phase[:5] == ["/usr/bin/sudo", "-n", "-u", "revenant", "/usr/bin/env"]
@@ -1696,13 +1697,17 @@ def test_step_3_runs_the_release_phase_as_your_login_account(tmp_path):
     assert phase[phase.index("--playwright") + 1] == str(checkout)
     assert phase[phase.index("-I") - 1] == str(folder / ".venv" / "bin" / "python")
     assert any(item.startswith(f"{wiring.V1_INVENTORY_ENV}=") for item in phase)
+    # The browser step's Playwright launcher finds `node` on the phase's PATH (sudo resets
+    # the environment, so it is an assignment beside the inventory's).
+    assert f"PATH={node.parent}:/usr/bin:/bin" in phase
     assert options["env"] == {"PATH": "/usr/bin:/bin"} and options["cwd"] == folder
     assert all(argv[:4] == ["/usr/bin/sudo", "-n", "-u", "revenant"] for argv, _ in git.argvs)
     failing = Git(commit, phase=1)
     assert wiring.release_performance(folder, commit, operator="revenant", checkout=checkout,
-                                      inventory=None, run=failing)["passed"] is False
-    assert not any("=" in item and item.split("=")[0].isupper()
-                   for item in failing.argvs[-1][0])
+                                      inventory=None, node=node, run=failing)["passed"] is False
+    assert [item for item in failing.argvs[-1][0]
+            if "=" in item and item.split("=")[0].isupper()] == [
+        f"PATH={node.parent}:/usr/bin:/bin"]
 
 
 @pytest.mark.parametrize(("change", "reason"), [
@@ -1720,7 +1725,7 @@ def test_step_3_refuses_a_checkout_that_does_not_measure_the_release(tmp_path, c
     git = Git(change.get("head", "c" * 40), porcelain=change.get("porcelain", ""))
     with pytest.raises(Refused, match=reason):
         wiring.release_performance(folder, "c" * 40, operator="revenant", checkout=checkout,
-                                   inventory=None, run=git)
+                                   inventory=None, node=tmp_path / "node", run=git)
     assert not any("--phase" in argv for argv, _ in git.argvs)  # the phase never ran
 
 
@@ -1734,6 +1739,34 @@ def test_the_operators_checkout_is_named_by_the_installation(tmp_path):
     (paths.control / "installation.json").write_text(json.dumps(
         {"operatorCheckout": str(tmp_path / "checkout")}))
     assert wiring.operator_checkout(paths) == tmp_path / "checkout"
+
+
+def test_the_operators_node_is_named_by_the_installation(tmp_path):
+    """The Node.js the browser step runs on: unnamed, relative, missing or not executable
+    is refused before the phase starts; an executable file is used."""
+    from docsuri_ops import production_wiring as wiring
+
+    paths = ArrangementPaths.under(tmp_path / "Library" / "DocSuri")
+    paths.control.mkdir(parents=True)
+    node = tmp_path / "nvm" / "bin" / "node"
+
+    def named(value) -> None:
+        (paths.control / "installation.json").write_text(json.dumps(
+            {"operatorCheckout": str(tmp_path / "checkout"), **value}))
+
+    for value, reason in (({}, "operator-node-unconfigured"),
+                          ({"operatorNode": "bin/node"}, "operator-node-unconfigured"),
+                          ({"operatorNode": str(node)}, "operator-node-unusable")):
+        named(value)
+        with pytest.raises(wiring.WiringRefused, match=reason):
+            wiring.operator_node(paths)
+    node.parent.mkdir(parents=True)
+    node.write_text("#!/bin/sh\n")
+    node.chmod(0o644)
+    with pytest.raises(wiring.WiringRefused, match="operator-node-unusable"):
+        wiring.operator_node(paths)
+    node.chmod(0o755)
+    assert wiring.operator_node(paths) == node
 
 
 def test_a_rollback_switches_back_to_the_kept_release(stage):

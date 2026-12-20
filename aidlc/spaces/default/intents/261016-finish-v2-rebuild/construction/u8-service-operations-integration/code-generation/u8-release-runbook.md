@@ -221,6 +221,19 @@ echo '{"tag": "v2.0.0"}' | sudo -k /Library/DocSuri/release/ops/bin/docsuri-rele
 
 It is refused for any tag but the one `release` points to (`verify-installed-tag-only`).
 
+Step 3 measures the release with your own checkout's Playwright, as your login account,
+and reads two settings from `/Library/DocSuri/control/installation.json` (root's, 0644,
+no secret): `operatorCheckout`, the absolute path of a clone at the release's commit with
+a clean tree and `frontend` dependencies installed (`corepack pnpm@<packageManager>
+install --frozen-lockfile`, then the Chromium the lockfile's Playwright pins), and
+`operatorNode`, the absolute path `command -v node` prints in your login shell (the
+phase's PATH is otherwise `/usr/bin:/bin`, which has no `node` on macOS). Without them
+step 3 stops before it measures anything, naming the setting
+(`operator-checkout-unconfigured`, `operator-node-unconfigured`, or
+`operator-node-unusable` for a path that is not an executable file). Before the browser
+measures anything, the phase waits until the served realm answers ready with every
+required capability observed by its own rows, up to three minutes.
+
 `verify` starts v2's three roles only (your decision of 2026-10-26, "Only for a pending
 probe"): to probe the linked release while it is still waiting for its probe; to start
 the soak on the linked release after a failed probe's switch back left v2 stopped on it
