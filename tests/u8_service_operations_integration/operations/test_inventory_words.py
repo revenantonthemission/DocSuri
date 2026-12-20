@@ -261,3 +261,17 @@ def test_the_inventory_words_answer_a_refused_release(monkeypatch):
     assert status == 1 and json.loads(out.getvalue()) == {
         "ok": False, "code": "POLICY_UNRESOLVED", "reasonKey": "credential-not-released"}
     assert asked == ["platform"]
+
+
+def test_production_keeps_the_inventorys_counts_where_the_operator_can_write(tmp_path):
+    """On this Mac `take` runs as your login account, which cannot enter `profile/` (v2's
+    service account's, 0700): the export's counts go beside the operator's other evidence,
+    the folder the cutover platform writes its records to."""
+    from docsuri_ops.arrangement.paths import ArrangementPaths
+
+    paths = ArrangementPaths.under(tmp_path / "DocSuri")
+    folder = words.production_inventory_evidence(paths)
+    assert folder == paths.effects / "operator" / "evidence" / "inventory"
+    assert not folder.is_relative_to(paths.profile)
+    assert words.production_inventory_evidence(ArrangementPaths()) == Path(
+        "/Library/DocSuri/control/effects/operator/evidence/inventory")
