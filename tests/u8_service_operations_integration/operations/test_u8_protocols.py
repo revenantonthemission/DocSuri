@@ -1613,6 +1613,51 @@ def test_an_interrupted_lone_copy_is_settled_by_the_actor_that_bound_it(tmp_path
             _settle_open(journey.operator("scheduler"), realm, journey, bound)
 
 
+ISOLATION = ("platform.isolation.check",)
+
+
+def test_an_interrupted_isolation_check_is_settled_by_the_standing_lane(tmp_path, realm):
+    """A standing isolation check cut off in the middle stays unresolved once its lease
+    passes, and PlatformControl's status counts it (which holds `operations.cutover`
+    unavailable, `cutover-effect-unknown`); the next slot's check has a key of its own,
+    so the standing lane settles the earlier one from its target first, and the reader's
+    status no longer counts it."""
+    from docsuri_ops.standing.main import isolation_lane
+    from docsuri_ops.u8_platform.u8_protocols import readers
+
+    journey = pf.journey(tmp_path, realm)
+    inspector = readers(journey.profile)[2]
+
+    def cut(**request):
+        raise Cut()
+
+    key = f"standing-isolation:cut-{tmp_path.name}-{pf.RUN}"
+    with pytest.raises(Cut):
+        journey.operator("scheduler", run_effect=cut).execute(
+            "platform.isolation.check", "isolation", {"via": "standing"}, key=key)
+    try:
+        [(operation,)] = _store_rows(realm, journey, (
+            "SELECT operation_id::text FROM platform_control.operation "
+            "WHERE idempotency_key = %s"), (key,))
+        _store_rows(realm, journey, (
+            "UPDATE platform_control.target_lease SET deadline_at = clock_timestamp() - "
+            "interval '1 second' WHERE operation_id = %s RETURNING operation_id"), (operation,))
+        assert operation in {item["operationId"]
+                             for item in inspector.open_operations(ISOLATION)}
+        scheduler = journey.operator("scheduler",
+                                     run_effect=lambda **request: _outcome("applied"))
+        assert isolation_lane(scheduler)(pf.NOW) == "isolation-checked"
+        assert _operation(realm, journey, operation)[3] == "reconciled-not-applied"
+        assert operation not in {item["operationId"]
+                                 for item in inspector.open_operations(ISOLATION)}
+    finally:
+        for (bound,) in _store_rows(realm, journey, (
+                "SELECT o.operation_id::text FROM platform_control.operation o "
+                "WHERE o.target_id = 'isolation' AND (o.idempotency_key = %s OR "
+                "starts_with(o.idempotency_key, 'standing-isolation:'))"), (key,)):
+            _settle_open(journey.operator("scheduler"), realm, journey, bound)
+
+
 def test_an_unbound_login_cannot_list_open_operations(tmp_path, realm):
     from docsuri_ops.platform_control import RUNTIME_ROLE
 
