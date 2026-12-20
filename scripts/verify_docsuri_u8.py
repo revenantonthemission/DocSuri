@@ -3134,8 +3134,8 @@ def archive_owned(path: Path) -> dict:
     """Every check first, then an acknowledged database stop, then the rename of the run
     root aside. Nothing is deleted: the stopped container, its volume and every file are
     kept, so the next `setup` starts a fresh realm beside the preserved one. On the native
-    database, whose data folder is in the run root, the open-file check follows the
-    stop."""
+    database, whose data folder and socket are in the run root, the open-file and
+    inventory checks follow the stop."""
     value = archive_identity(path)
     require_resources(value)
     if (RUN / "v1" / "supervisor.json").exists():
@@ -3150,18 +3150,20 @@ def archive_owned(path: Path) -> dict:
     proofs = [] if native(value) else remove_peer_proofs()
     if not native(value):
         require_unopened(RUN)
-    check_preservation_inventory(RUN)
+        check_preservation_inventory(RUN)
     check_preservation_database(value)
     destination = RUN.with_name(f"{PRESERVED_PREFIX}{value['runId']}-{secrets.token_hex(4)}")
     if destination.exists() or destination.is_symlink():
         raise Refused("preservation destination exists")
     require_resources(value)
     if native(value):
-        # The native server's data folder is in the run root, so the server holds it open
-        # until it stops: the folder's check follows the stop, and the key files go once
-        # it passed (the Mac's first release run, 2026-12-20).
+        # The native server's data folder and socket are in the run root: until it stops
+        # it holds files open and its socket (0777, not a regular file) is there, so the
+        # folder's checks follow the stop, and the key files go once they passed (the
+        # Mac's first release runs, 2026-12-20).
         stop_database(value)
         require_unopened(RUN)
+        check_preservation_inventory(RUN)
         keys_deleted = delete_key_files(RUN)
     else:
         keys_deleted = delete_key_files(RUN)
