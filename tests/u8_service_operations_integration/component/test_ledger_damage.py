@@ -265,6 +265,8 @@ def test_the_incident_resolves_as_capability_available_once_the_ledger_check_pas
     status, answer = repair(command, copy)
     assert status == 0
     tolerance, states = watcher
+    for capability in ("export", "research", "library.saved-work"):
+        states.set(capability, "degraded", "producer-failed")  # theirs are not back
     states.set(LEDGER, "unavailable", "ledger-damaged")  # the producer has not looked yet
     tolerance.run_once()
     assert tolerance.settled == []

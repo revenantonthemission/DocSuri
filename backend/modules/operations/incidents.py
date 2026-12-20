@@ -28,7 +28,11 @@ An abort or a rollback takes over the live `operations.cutover` incident already
 or opens its own (BR9.5, BR9.7). The tolerance watcher runs every 60 seconds over each
 capability's derived state and opens incidents by observability-design § 3.2's rules,
 and when job failures are counted against a required capability that is not available.
-An incident never closes because signals stopped arriving.
+An incident never closes because signals stopped arriving: on each pass the watcher
+resolves an ordinary incident of the capabilities it watches as `capability-available`
+only once every capability it names is observed available again and the rest of that
+kind's evidence holds; until then the incident stays open, and the soak and the switch's
+check keep counting it (BR9.2, BR9.3).
 
 The ledger's own damage (your decision of 2026-10-22, BR6.10). A damaged ledger cannot
 hold its own incident: while it is damaged, readiness shows `operations.ledger` as
@@ -303,8 +307,25 @@ def _abort_reviewed(reader, incident_id: str) -> bool:
     )
 
 
+def watched(capability: str) -> bool:
+    """Whether the tolerance watcher watches the capability: every required capability,
+    operations.cutover and platform.isolation (`ToleranceWatcher._tolerance`)."""
+    return capability in REQUIRED or capability in (CUTOVER, ISOLATION)
+
+
+def _available(states: dict, capability: str) -> bool:
+    return getattr(states.get(capability), "state", None) == "available"
+
+
+def _observation(state) -> str:
+    """The evidence a resolution cites: the capability's available observation."""
+    observed = "" if state.observed_at is None else ":" + utc_text(state.observed_at)
+    return f"observation:{state.capability}{observed}"
+
+
 class ToleranceWatcher:
-    """Opens incidents by observability-design § 3.2's tolerances, every 60 seconds."""
+    """Opens incidents by observability-design § 3.2's tolerances, every 60 seconds, and
+    resolves them as `capability-available` once their capabilities are back."""
 
     def __init__(self, incidents: Incidents, readiness, policy,
                  clock: Callable[[], dt.datetime], *, log=None):
@@ -333,36 +354,44 @@ class ToleranceWatcher:
             return self.policy.isolation_incident_seconds
         return None
 
-    def settle_ledger_damage(self, states: dict) -> list[str]:
-        """Resolve the repaired ledger's `ledger-damaged` incidents as
-        `capability-available` once the ledger check passes again."""
-        state = states.get(LEDGER)
-        if state is None or state.state != "available":
-            return []
+    def settle_available(self, states: dict) -> list[str]:
+        """Resolve this environment's ordinary incidents as `capability-available` once
+        every capability each names is available again (BR3.7): the capabilities this
+        watcher watches (`watched`), so the repaired ledger's `ledger-damaged` incident
+        once the ledger check passes, and every incident a tolerance or a correlated job
+        failure opened once its capability is back. `Incidents.resolve` still asks the
+        rest of the evidence: every recovery the incident links succeeded and no copy is
+        past its backstop; an incident short of it stays open and the next pass looks
+        again. An abort's or a rollback's incident is never this kind's."""
         try:
             pending = [
-                record["incidentId"] for record in self.incidents.ledger.records(KIND)
-                if _unresolved(record) and record["openedBy"] == LEDGER_DAMAGED
+                record for record in self.incidents.ledger.records(KIND)
+                if _unresolved(record)
                 and record["environment"] == self.incidents.environment
+                and record["capabilities"]
+                and all(watched(name) and _available(states, name)
+                        for name in record["capabilities"])
             ]
         except LedgerDamaged:
             return []
-        observed = ("" if state.observed_at is None
-                    else ":" + utc_text(state.observed_at))
         settled = []
-        for incident in pending:
+        for record in pending:
+            incident = record["incidentId"]
+            evidence = [_observation(states[name]) for name in record["capabilities"]]
             try:
-                self.incidents.resolve(incident, "capability-available",
-                                       [f"observation:{LEDGER}{observed}"], states=states)
-            except OperationsError:
-                continue  # resolved meanwhile, or another capability it names is not back
+                if self.incidents.role(incident) != "ordinary":
+                    continue
+                self.incidents.resolve(incident, "capability-available", evidence,
+                                       states=states)
+            except (OperationsError, LedgerDamaged):
+                continue  # resolved meanwhile, or its evidence is not complete yet
             settled.append(incident)
         return settled
 
     def run_once(self, now: dt.datetime | None = None) -> list[str]:
         now = now or self.clock()
         states = self.readiness.states()
-        self.settled = self.settle_ledger_damage(states)
+        self.settled = self.settle_available(states)
         opened = []
         for capability, state in sorted(states.items()):
             tolerance = self._tolerance(capability, state.state)
