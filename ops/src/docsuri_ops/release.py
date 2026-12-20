@@ -293,6 +293,19 @@ def site_packages(folder: Path) -> Path:
     return found[0]
 
 
+def evidence_folder(paths: ArrangementPaths) -> Path:
+    """`control/releases/`, made or kept 0755 so any account may list it and read its
+    0644 files (`production_wiring.verification_reader`, `release_run_active`). `mkdir`'s
+    mode passes through the process umask, and sudo runs the release command under its
+    rule's `umask=077`, which left the folder 0700 and its verification unreadable to
+    the operator tool: the mode is set again on each use."""
+    folder = paths.control / "releases"
+    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if not folder.is_symlink():
+        os.chmod(folder, 0o755)
+    return folder
+
+
 def _write_public(path: Path, payload: bytes, *, owner_uid: int = 0) -> None:
     """A file anyone may read and only its owner (root, as the release command runs)
     writes: 0644, written whole through a pending name renamed over, never a link."""
@@ -941,8 +954,7 @@ class ReleaseInstall:
         """The release command's evidence (your decision of 2026-10-24): root-owned
         `control/releases/`, each file 0644 so `production_wiring.verification_reader` can
         read it; nothing it writes lands in `profile/`."""
-        folder = self.paths.control / "releases"
-        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        folder = evidence_folder(self.paths)
         path = folder / name
         _write_public(path, json.dumps(value, sort_keys=True).encode(),
                       owner_uid=self.owner_uid)
@@ -2022,8 +2034,7 @@ def run_lock(paths: ArrangementPaths, word: str, *,
     marker already there was left by a command that died (`release_run_active` refuses
     it as stale meanwhile): it is replaced. A second command is refused
     (`release-run-active`)."""
-    folder = paths.control / "releases"
-    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    folder = evidence_folder(paths)
     descriptor = os.open(folder / RUN_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(descriptor, 0o600)
