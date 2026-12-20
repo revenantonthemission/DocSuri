@@ -2806,3 +2806,92 @@ def test_require_versions_refuses_a_database_off_the_pins(runner, monkeypatch):
             with pytest.raises(runner.Refused, match="^pinned pgvector version unavailable$"):
                 runner.require_versions(conn)
             monkeypatch.undo()
+
+
+def test_archive_owned_on_the_native_database_checks_its_folder_after_the_stop(
+        runner, monkeypatch, tmp_path):
+    """The native server's data folder and socket are in the run root, so until it stops
+    it holds files open and its socket (0777, not a regular file) fails the inventory (the
+    Mac's first release runs, 2026-12-20): `archive-owned` checks the database while it
+    runs, stops it once every other check passed, then asks `lsof` (by its path, which
+    macOS keeps outside the phases' clean PATH) and checks the inventory, and only then
+    deletes the key files. A file still open, or an entry still out of custody, after the
+    stop leaves the keys and the folder where they were."""
+    run_id = "docsuri-u8-0123456789abcdef"
+    value = {"runId": run_id, "expiresAt": 1.0, "volume": run_id + "-pgdata",
+             "databaseKind": "native"}
+    assert runner.LSOF == ("/usr/sbin/lsof" if sys.platform == "darwin" else "lsof")
+    events: list = []
+    answer = {"code": 1, "out": "", "socket_stays": False}
+    inventory = runner.check_preservation_inventory
+
+    def case(index: int) -> Path:
+        run = archive_root(tmp_path / f"native-{index}")
+        # The server's socket stands in as a 0777 entry the stop removes.
+        (run / "pgsocket").mkdir(mode=0o700)
+        socket_file = run / "pgsocket" / ".s.PGSQL.15509"
+        socket_file.touch()
+        socket_file.chmod(0o777)
+        events.clear()
+
+        def stop(value_) -> None:
+            events.append(("stop", len(key_files(run))))
+            if not answer["socket_stays"]:
+                socket_file.unlink()
+
+        def checked(root) -> None:
+            events.append(("inventory", stopped()))
+            inventory(root)
+
+        monkeypatch.setattr(runner, "RUN", run)
+        monkeypatch.setattr(runner, "archive_identity", lambda path: value)
+        monkeypatch.setattr(runner, "require_resources",
+                            lambda value_: events.append(("resources", stopped())))
+        monkeypatch.setattr(runner, "require_stopped", lambda port: None)
+        monkeypatch.setattr(runner, "check_preservation_database",
+                            lambda value_: events.append(("database", stopped())))
+        monkeypatch.setattr(runner, "check_preservation_inventory", checked)
+        monkeypatch.setattr(runner, "stop_database", stop)
+        monkeypatch.setattr(runner, "command", lambda args, **options: (
+            events.append(("lsof", args[0], len(key_files(run))))
+            or subprocess.CompletedProcess(args, answer["code"], answer["out"], "")))
+        return run
+
+    def stopped() -> bool:
+        return any(event[0] == "stop" for event in events)
+
+    before_stop = [("resources", False), ("database", False), ("resources", False),
+                   ("stop", 4)]
+    run = case(0)
+    answer.update(code=0, out="postgres 1 user 3u REG /tmp/docsuri-u8-run/pgdata/base\n")
+    with pytest.raises(runner.Refused, match="owned directory is in use"):
+        runner.archive_owned(run / "environment.json")
+    assert events == [*before_stop, ("lsof", runner.LSOF, 4)]
+    assert len(key_files(run)) == 4 and run.is_dir()
+    run = case(1)
+    answer.update(code=1, out="", socket_stays=True)
+    with pytest.raises(runner.Refused, match="preservation entry custody differs"):
+        runner.archive_owned(run / "environment.json")
+    assert events == [*before_stop, ("lsof", runner.LSOF, 4), ("inventory", True)]
+    assert len(key_files(run)) == 4 and run.is_dir()
+    run = case(2)
+    answer.update(socket_stays=False)
+    result = runner.archive_owned(run / "environment.json")
+    assert events == [*before_stop, ("lsof", runner.LSOF, 4), ("inventory", True)]
+    assert result["state"] == "preserved" and result["keyFilesDeleted"] == 4
+    assert not run.exists()
+
+
+def test_a_release_folder_records_its_identity_files_commit(runner, monkeypatch, tmp_path):
+    """`setup` records the tree's commit: in a release folder (root's, which git refuses
+    to the login account the performance phase runs as) its identity file's, with no git;
+    in a development tree `git rev-parse HEAD`."""
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "require", lambda args, **options: (
+        SimpleNamespace(stdout="d" * 40 + "\n") if args == ["git", "rev-parse", "HEAD"]
+        else pytest.fail(f"unexpected command {args}")))
+    assert runner.source_sha() == "d" * 40
+    (tmp_path / ".docsuri-release.json").write_text(json.dumps(
+        {"tag": "v2.0.12", "commit": "e" * 40}))
+    monkeypatch.setattr(runner, "require", lambda args, **options: pytest.fail("git ran"))
+    assert runner.source_sha() == "e" * 40
