@@ -369,3 +369,54 @@ def test_a_production_restore_never_erases_its_incident(tmp_path, clock):
         assert set(REQUIRED) >= {"storage.capacity"}
     finally:
         reopened.close()
+
+
+# --- 7. The watcher resolves what came back (BR3.7) ----------------------------------------
+
+
+def test_the_watcher_resolves_an_incident_once_its_capability_is_back(setup, clock):
+    incidents, states, watcher = setup
+    states.set("export", "unavailable", "store-unavailable")
+    [opened] = watcher.run_once()
+    clock.advance(60)
+    assert watcher.run_once() == [] and watcher.settled == []
+    assert incidents.get(opened)["state"] == "open"
+    seen = clock()
+    states.current["export"] = CapabilityState("export", "available", None, observed_at=seen)
+    clock.advance(60)
+    assert watcher.run_once() == []
+    assert watcher.settled == [opened]
+    record = incidents.get(opened)
+    assert (record["state"], record["resolutionKind"], record["resolvedAt"]) == (
+        "resolved", "capability-available", utc_text(clock()))
+    assert f"observation:export:{utc_text(seen)}" in record["evidenceRefs"]
+    watcher.run_once()
+    assert watcher.settled == []  # resolved once
+    # The capability lapsing again is a new streak and a new incident.
+    states.set("export", "unavailable", "store-unavailable")
+    [again] = watcher.run_once()
+    assert again != opened and incidents.get(again)["state"] == "open"
+
+
+def test_the_watcher_leaves_open_what_is_not_back_or_not_its_kind(setup, ledger):
+    """A capability still degraded, one the watcher does not watch, the other
+    environment's incident, a linked recovery that has not succeeded and an abort's
+    incident all stay open; the first resolves once its capability is back."""
+    incidents, states, watcher = setup
+    states.set("research", "degraded", "model-runtime-waiting")
+    waiting = incidents.signal("research", "tolerance-exceeded")
+    unwatched = incidents.signal("platform.status", "tolerance-exceeded")
+    elsewhere = incidents.signal("export", "tolerance-exceeded", environment="rehearsal")
+    linked = incidents.signal("library.saved-work", "tolerance-exceeded")
+    incidents.begin_diagnosis(linked["incidentId"], "store-unavailable")
+    incidents.link_recovery(linked["incidentId"], str(uuid4()))
+    taken = incidents.take_over_cutover("switch-aborted")
+    cutover_with(ledger, abortIncidentId=taken["incidentId"])
+    watcher.run_once()
+    assert watcher.settled == []
+    for record in (waiting, unwatched, elsewhere, linked, taken):
+        assert incidents.get(record["incidentId"])["state"] != "resolved"
+    states.set("research", "available")
+    watcher.run_once()
+    assert watcher.settled == [waiting["incidentId"]]
+    assert incidents.get(waiting["incidentId"])["resolutionKind"] == "capability-available"

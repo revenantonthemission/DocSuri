@@ -2728,6 +2728,24 @@ def test_the_run_lock_is_read_without_a_password_while_a_command_runs(stage, mon
     marker.unlink()
 
 
+def test_the_evidence_folder_stays_readable_under_sudos_umask(tmp_path):
+    """sudo runs the release command with its rule's `umask=077`: the evidence folder is
+    made 0755, and one an earlier release left 0700 is set back, so the operator tool
+    reads the verification (`production_wiring.verification_reader`)."""
+    paths = ArrangementPaths.under(tmp_path / "prefix")
+    previous = os.umask(0o077)
+    try:
+        folder = release.evidence_folder(paths)
+        assert folder == paths.control / "releases"
+        assert folder.stat().st_mode & 0o777 == 0o755
+        folder.chmod(0o700)
+        with release.run_lock(paths, "verify"):
+            assert folder.stat().st_mode & 0o777 == 0o755
+            assert release.run_marker_path(paths).stat().st_mode & 0o777 == 0o644
+    finally:
+        os.umask(previous)
+
+
 def test_a_reader_holding_the_readable_file_can_no_longer_block_a_command(stage):
     """Review findings (Major, R19–R21): `flock` needs no write access, so a lock any
     account could open read-only was one any account could hold. Now the lock is a file

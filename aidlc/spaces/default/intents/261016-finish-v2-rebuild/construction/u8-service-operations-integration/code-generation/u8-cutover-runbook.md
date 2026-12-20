@@ -130,6 +130,15 @@ the figure already recorded for that decision, or records none
 (`"v1RestartMeasured": false`) when none was; a new decision restarts v1 and measures
 again.
 
+**Open incidents.** An incident a tolerance or a correlated job failure opened resolves
+on the workers' next watcher pass (every 60 s) as `capability-available`, once every
+capability it names is observed available again and every recovery it links succeeded;
+an abort's or a rollback's incident never resolves this way. novelty and research stay
+degraded (`model-runtime-waiting`), and their incidents open, until `readiness-evidence`
+records the `research` purpose from a `research-review` you have read. To list the
+ledger's incidents in person:
+`echo '{"kind": "service-incident", "limit": 100}' | sudo -k -u _docsuri_v2 /Library/DocSuri/release/ops/bin/docsuri-ledger read`.
+
 When every BR9.2 precondition holds (a clean soak, no open incident, a valid restart
 rehearsal, a complete consumer inventory, the backup volume and the runtime isolation
 checks passing, an accepted dry run under the current misfit decisions), the record
