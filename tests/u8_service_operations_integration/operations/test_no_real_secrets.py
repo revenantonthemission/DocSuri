@@ -1118,7 +1118,7 @@ EXEMPT = {
     (_O + "test_drivers.py", 852, "'roles'"): "a key of the realm's credentials record",
     (_O + "test_production_tool.py", 122, "'password'"):
         "the option's name, read to record only whether a password was given",
-    (_O + "test_standing_lanes.py", 1782, "'ledger-copy-'"):
+    (_O + "test_standing_lanes.py", 1828, "'ledger-copy-'"):
         "the effect token's kind prefix, joined to the receipt's per-run operation ID",
     ("scripts/u8_corpus.py", 39, "':'"): "the corpus's deterministic seed separator",
     ("scripts/u8_fixtures.py", 207, "'password'"): "the record's field name",
