@@ -19,6 +19,10 @@ it. The reason is the first that applies (Step 58(e), L1-30):
 The heartbeat no longer writes `probe-timeout`; the record still accepts it, so earlier
 lines stay valid.
 
+Each probe names itself (`PROBE_USER_AGENT`, the cutover tool's own name): Cloudflare's
+Browser Integrity Check answers Python's default `Python-urllib/<version>` with 403
+(error 1010), which would read as `public-not-ready` in every slot.
+
 Each probe's 10 seconds is a hard limit (Step 66(d)): the request runs in a daemon thread
 waited for at most that long, so the sequential pair ends within 20 s, under the lane's
 25 s. `StartWatch` (Step 66(e)) writes the standing job's start record (NFR8.6).
@@ -44,6 +48,8 @@ from .healthchecks import Healthchecks
 from .lanes import slot_of
 
 LIMIT_SECONDS = 10
+# The same name as `docsuri_ops.cutover.tool.PROBE_USER_AGENT`.
+PROBE_USER_AGENT = "DocSuri-operations/1"
 PRODUCTION_PUBLIC = "https://docsuri.rvnnt.dev/health/ready"
 PRODUCTION_LOCAL = "http://127.0.0.1:18200/health/ready"
 REALM_PUBLIC = "https://127.0.0.1:18110/health/ready"
@@ -61,8 +67,9 @@ class Answer:
 
 
 def _ask(url: str, seconds: float, context: ssl.SSLContext | None, opener) -> Answer:
+    request = urllib.request.Request(url, headers={"User-Agent": PROBE_USER_AGENT})
     try:
-        with opener(url, timeout=seconds, context=context) as answer:
+        with opener(request, timeout=seconds, context=context) as answer:
             kind = answer.headers.get("Content-Type", "")
             return Answer("answered", answer.status, kind.startswith("text/html"))
     except urllib.error.HTTPError as error:

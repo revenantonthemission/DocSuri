@@ -1631,7 +1631,7 @@ ALLOWED: tuple[Listed, ...] = (
     Listed(T + "operations/test_drivers.py", 861, 863, THROUGH,
            "the arrangement driver's default psycopg.connect, its options recorded "
            "(Step 98(d))"),
-    Listed(T + "operations/test_production_cutover_wiring.py", 283, 285, THROUGH,
+    Listed(T + "operations/test_production_cutover_wiring.py", 285, 287, THROUGH,
            "v1_account_reader's connect: psycopg.connect, its options recorded (Step 98(d))"),
     Listed(T + "operations/test_production_tool.py", 120, 123, THROUGH,
            "the tool's default connect on the production-shaped instance, each login "
