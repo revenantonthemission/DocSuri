@@ -433,3 +433,43 @@ def test_the_operator_tool_reports_the_running_figure_and_budget_left(tmp_path, 
                  ["availability", "report", "--production", "--environment-file", "x"],
                  ["availability", "report", "--month", "2026-13", "--production"]):
         assert operator_tool.main(argv) == 2, argv
+
+
+class Named(BaseHTTPRequestHandler):
+    """Answers 200 to a probe that names itself as the operations probes do, and 403 to
+    any other name, as Cloudflare's Browser Integrity Check answers `Python-urllib`."""
+
+    seen: list[str | None] = []
+
+    def log_message(self, *args):
+        return
+
+    def do_GET(self):  # noqa: N802
+        agent = self.headers.get("User-Agent")
+        Named.seen.append(agent)
+        body = b'{"ready": true}' if agent == "DocSuri-operations/1" else b"error code: 1010"
+        self.send_response(200 if agent == "DocSuri-operations/1" else 403)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_a_probe_names_itself_as_the_cutover_tools_probes_do():
+    """The v1 restart rehearsal of 2026-12-21: Cloudflare refuses Python's default name
+    with 403, so the heartbeat's public probe sends its own, the cutover tool's."""
+    from docsuri_ops.cutover.tool import PROBE_USER_AGENT
+    from docsuri_ops.standing import heartbeat
+
+    assert heartbeat.PROBE_USER_AGENT == PROBE_USER_AGENT == "DocSuri-operations/1"
+    Named.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Named)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        assert probe(f"http://127.0.0.1:{port}/health/ready") == Answer("answered", 200, False)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert Named.seen == ["DocSuri-operations/1"]
