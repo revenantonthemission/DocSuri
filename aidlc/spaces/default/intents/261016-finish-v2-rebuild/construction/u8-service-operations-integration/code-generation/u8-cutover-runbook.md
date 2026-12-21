@@ -119,6 +119,14 @@ that checkout; v1's health is then waited for locally, every 5 s for up to 10 mi
 must answer through the public address; the receipts and v1's commit are recorded on
 the CutoverRecord. Any later change to v1's checkout or services voids the rehearsal.
 
+**Public checks.** Every check through the public address (the rehearsal's, the
+switch's, an abort's and a rollback's) sends its own User-Agent, `DocSuri-operations/1`,
+as the standing heartbeat does: Cloudflare's Browser Integrity Check answers Python's
+default `Python-urllib` with 403 (error 1010), which ended the rehearsal of 2026-12-21
+with `v1-not-answering-publicly`. Each check follows a route change, which
+restarts the tunnel's job, so it asks again every 5 s for up to 2 minutes and passes at
+the first 200.
+
 **v1's restart seconds (NFR8.6).** The rehearsal times v1's own restart, from its
 first start to its first local health answer, to a tenth of a second. The answer
 carries `v1RestartSeconds`, and `restart-rehearsal-<cutoverId>.json` in the operator's

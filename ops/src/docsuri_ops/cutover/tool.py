@@ -2051,20 +2051,49 @@ REALM_PUBLIC = "https://127.0.0.1:18110"
 # API): v1's web answers `/health` with its 404 page (found by the cutover journeys).
 PUBLIC_PATHS = {"v1-health": "/bff/health", "v1-signed-out": "/", "v2-workspace": "/"}
 PROBE_SECONDS = 10
+# Every probe names itself. Cloudflare's Browser Integrity Check answers Python's default
+# `Python-urllib/<version>` with 403 (error 1010) before the request reaches the tunnel,
+# so a probe of the public address under that name never sees DocSuri's answer (found at
+# the v1 restart rehearsal of 2026-12-21). The standing heartbeat sends the same name.
+PROBE_USER_AGENT = "DocSuri-operations/1"
+# A route change restarts the tunnel's job: until the restarted tunnel has registered,
+# Cloudflare answers with its own error page. A public check after a route change asks
+# again every 5 s for up to 2 minutes, and passes at its first 200.
+PUBLIC_SETTLE_SECONDS = 120
+PUBLIC_EVERY_SECONDS = 5
 
 
 def http_probe(url: str, *, context=None, seconds: float = PROBE_SECONDS) -> int | None:
-    """The status code of one GET, or None when nothing answered."""
+    """The status code of one GET under `PROBE_USER_AGENT`, or None when nothing
+    answered."""
     import urllib.error
     import urllib.request
 
+    request = urllib.request.Request(url, headers={"User-Agent": PROBE_USER_AGENT})
     try:
-        with urllib.request.urlopen(url, timeout=seconds, context=context) as answer:
+        with urllib.request.urlopen(request, timeout=seconds, context=context) as answer:
             return answer.status
     except urllib.error.HTTPError as error:
         return error.code
     except OSError:
         return None
+
+
+def public_settled(url: str, *, probe: Callable[[str], int | None] = http_probe,
+                   clock: Callable[[], float] = time.monotonic,
+                   sleep: Callable[[float], object] = time.sleep,
+                   bound: float = PUBLIC_SETTLE_SECONDS,
+                   every: float = PUBLIC_EVERY_SECONDS) -> bool:
+    """True at the first 200 from `url`, asked every `every` seconds for up to `bound`
+    seconds; False when the bound passes without one. Production's public checks run
+    through it, each right after a route change."""
+    deadline = clock() + bound
+    while True:
+        if probe(url) == 200:
+            return True
+        if clock() + every > deadline:
+            return False
+        sleep(every)
 
 
 def ready_report(url: str = f"{REALM_HOST}/health/ready") -> dict | None:

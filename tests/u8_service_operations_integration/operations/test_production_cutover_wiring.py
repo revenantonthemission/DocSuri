@@ -14,6 +14,8 @@ import datetime as dt
 import json
 import os
 import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -1851,3 +1853,107 @@ def test_the_cutover_command_answers_a_refused_release(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"ok": False, "reason": "credential-not-released"}
     assert "Traceback" not in captured.err and asked == ["platform"]
+
+
+class Answering(BaseHTTPRequestHandler):
+    """Records each request's User-Agent and answers 200."""
+
+    agents: list[str | None] = []
+
+    def log_message(self, *args):
+        return
+
+    def do_GET(self):  # noqa: N802
+        Answering.agents.append(self.headers.get("User-Agent"))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def test_the_tools_probe_names_itself():
+    """The v1 restart rehearsal of 2026-12-21: Cloudflare answers Python's default
+    `Python-urllib` with 403 (error 1010); every probe of the tool sends its own name."""
+    from docsuri_ops.cutover import tool as cutover_tool
+
+    Answering.agents = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Answering)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        assert cutover_tool.http_probe(f"http://127.0.0.1:{port}/bff/health") == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert Answering.agents == [cutover_tool.PROBE_USER_AGENT] == ["DocSuri-operations/1"]
+
+
+class Steps:
+    """An injected monotonic clock that the injected sleep advances."""
+
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_a_public_check_asks_again_until_the_restarted_tunnel_answers():
+    """A route change restarts the tunnel's job: Cloudflare's own answers (530, nothing,
+    502) come first; the check passes at the first 200 and asks nothing after it."""
+    from docsuri_ops.cutover.tool import public_settled
+
+    clock, asked = Steps(), []
+    answers = [530, None, 502, 200, 200]
+
+    def probe(url):
+        asked.append(url)
+        return answers.pop(0)
+
+    assert public_settled("https://docsuri.rvnnt.dev/bff/health", probe=probe, clock=clock,
+                          sleep=clock.sleep) is True
+    assert asked == ["https://docsuri.rvnnt.dev/bff/health"] * 4
+    assert clock.slept == [5, 5, 5]
+
+
+def test_a_public_check_that_never_answers_200_fails_after_two_minutes():
+    from docsuri_ops.cutover.tool import public_settled
+
+    clock, asked = Steps(), []
+
+    def probe(url):
+        asked.append(clock())
+        return 403
+
+    assert public_settled("https://docsuri.rvnnt.dev/", probe=probe, clock=clock,
+                          sleep=clock.sleep) is False
+    assert asked == [float(second) for second in range(0, 121, 5)]
+    assert clock() == 120
+
+
+def test_productions_public_checks_ask_the_public_address_until_it_answers(tmp_path,
+                                                                           monkeypatch):
+    """Each production public check (the rehearsal's, the switch's, an abort's and a
+    rollback's) is `public_settled` on the public address and the kind's path."""
+    from docsuri_ops.cutover import tool as cutover_tool
+
+    seen = []
+
+    def settled(url):
+        seen.append(url)
+        return url.endswith("/bff/health")
+
+    monkeypatch.setattr(cutover_tool, "public_settled", settled)
+    operator = SimpleNamespace(facts=lambda: SimpleNamespace(current_rehearsal=None))
+    platform = wiring.production_cutover_platform(
+        stub_ledger(), operator, paths=installed(tmp_path), clock=lambda: NOW,
+        release=lambda login: bytearray(secrets.token_hex(32).encode()))
+    assert platform.public("v1-health") is True
+    assert platform.public("v1-signed-out") is False
+    assert platform.public("v2-workspace") is False
+    assert seen == ["https://docsuri.rvnnt.dev/bff/health", "https://docsuri.rvnnt.dev/",
+                    "https://docsuri.rvnnt.dev/"]

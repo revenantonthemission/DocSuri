@@ -847,6 +847,7 @@ def production_cutover_platform(ledger, operator, *, clock: Callable[[], dt.date
         CutoverPlatform,
         V1Checkout,
         http_probe,
+        public_settled,
         ready_report,
         snapshot_parts_reader,
     )
@@ -1012,7 +1013,7 @@ def production_cutover_platform(ledger, operator, *, clock: Callable[[], dt.date
         v1_labels=tuple(label for label in PRODUCTION_LABELS if label in V1_LABELS),
         v2_labels=("org.docsuri.v2.host", "org.docsuri.v2.workers", "org.docsuri.v2.scheduler"),
         v2_ready=ready_probe(), v1_ready=lambda: http_probe(V1_API_HEALTH) == 200,
-        public=lambda kind: http_probe(PUBLIC_ORIGIN + paths_of[kind]) == 200,
+        public=lambda kind: public_settled(PUBLIC_ORIGIN + paths_of[kind]),
         evidence=evidence, evidence_folder=folder, capabilities_missing=missing_capabilities,
         agent=driver.agent_word, first_backup=first_backup,
         rehearsal_copy=lambda: facts().current_rehearsal,
