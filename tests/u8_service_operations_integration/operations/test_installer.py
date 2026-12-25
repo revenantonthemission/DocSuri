@@ -77,7 +77,11 @@ def record_text(record: logging.LogRecord) -> str:
 
 
 HEX64 = re.compile(rb"[0-9a-f]{64}")
-ORBSTACK = "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/"
+
+
+def orbstack(ctx) -> str:
+    """OrbStack's data folder in the installation's own home folder."""
+    return f"{ctx.operator_home}/Library/Group Containers/HUAQ24HBR6.dev.orbstack/"
 
 
 # --- 1. plan mode changes nothing and lists every difference ---------------------------------
@@ -352,8 +356,7 @@ def test_the_installed_arrangement_has_its_owners_secrets_and_jobs(stage):
         info = (paths.control / item).lstat()
         assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600, item
         assert tools.owner(paths.control / item) == 0, item
-    assert tools.exclusions == {"/Library/DocSuri/", (
-        "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")}
+    assert tools.exclusions == {"/Library/DocSuri/", orbstack(stage.ctx)}
     assert {"org.docsuri.v2.postgres", "org.docsuri.models", "org.docsuri.tunnel",
             "org.docsuri.v2.pf", "org.docsuri.v2.backup-unlock", "org.docsuri.v2.host",
             "org.docsuri.v2.standing"} <= tools.jobs
@@ -772,8 +775,7 @@ def test_the_installations_verification_records_each_check(stage):
         return b""
 
     stage.tools.run = run
-    stage.tools.exclusions.update({"/Library/DocSuri/", (
-        "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")})
+    stage.tools.exclusions.update({"/Library/DocSuri/", orbstack(stage.ctx)})
     stage.ctx.isolation_tools = Nothing()
     results = verify.run_checks(stage.ctx)
     by_name = {result["check"]: result["passed"] for result in results}
@@ -1566,7 +1568,8 @@ def test_the_migration_runbook_keeps_v1s_volume_passphrase_with_you():
 # installation log's place and the instance's encoding ------------------------------------------
 
 NEW_ACCOUNTS = (("_docsuri_v2", 610), ("_docsuri_v2_sched", 611), ("_docsuri_v2_db", 612),
-                ("_docsuri_models", 613), ("_docsuri_tunnel", 614))
+                ("_docsuri_models", 613), ("_docsuri_tunnel", 614),
+                ("_docsuri_r1t_backup", 607))
 
 
 def recording_run(recorded: list, *, code=lambda argv: 0):
@@ -1605,7 +1608,6 @@ def test_new_accounts_are_created_without_a_login(stage):
                      create + [f"/Users/{name}", "NFSHomeDirectory", "/var/empty"],
                      create + [f"/Users/{name}", "IsHidden", "1"]]
     assert [argv for argv, _ in recorded] == expected
-    assert not any("_docsuri_r1t_backup" in part for argv, _ in recorded for part in argv)
     # The phase's verify, on the fake tools.
     stage.ctx.tools = fake
     for name, uid in NEW_ACCOUNTS:
@@ -1626,6 +1628,23 @@ def test_new_accounts_are_created_without_a_login(stage):
             assert failed.value.reason == f"{reason}:{key}"
             fake.accounts[name] = held
         AccountsPhase().verify(stage.ctx)
+
+
+def test_a_mac_set_up_again_gets_the_backup_account_too(stage):
+    """A Mac set up again: no account of an earlier unit is there, and the installer
+    creates the backup account with the others."""
+    del stage.tools.accounts["_docsuri_r1t_backup"]
+    applied(stage)
+    assert stage.tools.accounts["_docsuri_r1t_backup"] == {
+        "uid": 607, "shell": "/usr/bin/false", "gid": 607}
+    assert stage.tools.owner(stage.ctx.paths.backup_agent) == 607
+
+
+def test_a_backup_account_already_there_is_left_as_it_is(stage):
+    before = dict(stage.tools.accounts["_docsuri_r1t_backup"])
+    applied(stage)
+    assert stage.tools.accounts["_docsuri_r1t_backup"] == before
+    assert ("create_account", "_docsuri_r1t_backup") not in stage.tools.calls
 
 
 def test_the_installation_never_writes_pf_conf(stage):
@@ -1914,7 +1933,7 @@ def test_the_installation_log_records_both_time_machine_exclusions(stage):
         {"phase": "folders-and-database", "step": "time-machine", "outcome": "applied",
          "target": "/Library/DocSuri/"},
         {"phase": "folders-and-database", "step": "time-machine", "outcome": "applied",
-         "target": ORBSTACK}]
+         "target": orbstack(stage.ctx)}]
     verified = {"phase": "folders-and-database", "step": "verify", "outcome": "passed"}
     assert sum(all(line.get(k) == v for k, v in verified.items()) for line in lines) == 1
     count = len(lines)
@@ -1925,20 +1944,22 @@ def test_the_installation_log_records_both_time_machine_exclusions(stage):
     assert sum(all(line.get(k) == v for k, v in verified.items()) for line in later) == 1
 
 
-def test_each_exclusion_is_a_fixed_path_tmutil_call():
+def test_each_exclusion_is_a_fixed_path_tmutil_call(stage):
     """Step 76(f)."""
     from docsuri_ops.arrangement import timemachine
     from docsuri_ops.arrangement.macos import MacTools
 
-    for path in ("/Library/DocSuri/", ORBSTACK):
+    exclusions = timemachine.exclusions(stage.ctx)
+    assert exclusions == ("/Library/DocSuri/", orbstack(stage.ctx))
+    for path in exclusions:
         recorded: list = []
-        MacTools(run=recording_run(recorded)).exclude(path)
+        timemachine.exclude(MacTools(run=recording_run(recorded)), path, exclusions)
         assert [argv for argv, _ in recorded] == [["/usr/bin/tmutil", "addexclusion", "-p",
                                                    path]]
     recorded = []
     with pytest.raises(ValueError):
         timemachine.exclude(MacTools(run=recording_run(recorded)),
-                            "/Users/revenantonthemission/")
+                            f"{stage.ctx.operator_home}/", exclusions)
     assert recorded == []
 
 

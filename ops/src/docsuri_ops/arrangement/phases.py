@@ -276,7 +276,10 @@ def _prefixed(ctx: InstallContext, relative: str) -> Path:
 
 class AccountsPhase:
     name = "accounts"
-    NEW = ("service", "scheduler", "database", "models", "tunnel")
+    # The backup account came with an earlier unit's tool on the Mac this was first
+    # installed on; on a Mac set up again it is absent like the others. One that is
+    # already there is left as it is.
+    NEW = ("service", "scheduler", "database", "models", "tunnel", "backup")
 
     def changes(self, ctx: InstallContext) -> list[Change]:
         found = []
@@ -290,7 +293,7 @@ class AccountsPhase:
         return found
 
     def verify(self, ctx: InstallContext) -> None:
-        for key in (*self.NEW, "backup"):
+        for key in self.NEW:
             account = getattr(ctx.accounts, key)
             found = ctx.tools.account(account.name)
             if found is None:

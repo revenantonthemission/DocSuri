@@ -132,6 +132,8 @@ class Arrangement:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.write_manifest()
+        self.settings = self.paths.control / "installation.json"
+        self.settings.write_text(json.dumps({"operatorHome": OPERATOR_HOME}))
         self.check_context = CheckContext(
             paths=self.paths, accounts=self.accounts, tools=MacTools(self.tools),
             clock=lambda: NOW, owner_uid=os.getuid())
@@ -266,6 +268,23 @@ def test_every_item_hanging_still_ends_within_sixty_seconds(arrangement, monkeyp
 def test_a_removed_time_machine_exclusion_fails_isolation_backups(arrangement):
     arrangement.tools.override["tmutil"] = Done("[Included]    /Users/x/Group Containers/\n")
     assert items(arrangement.run())["backups"]["reason"] == "isolation-backups"
+
+
+@pytest.mark.parametrize("settings", [
+    None, "not JSON", "[]", "{}", json.dumps({"operatorHome": 501}),
+    json.dumps({"operatorHome": "relative/home"}), json.dumps({"operatorHome": "/"}),
+    json.dumps({"operatorHome": "/Users/x/../y"})])
+def test_settings_that_name_no_home_folder_fail_isolation_backups(arrangement, settings):
+    """Which folder must be excluded is not known, so the item cannot pass, and no
+    `tmutil` answer about another folder stands in for it."""
+    if settings is None:
+        arrangement.settings.unlink()
+    else:
+        arrangement.settings.write_text(settings)
+    result = arrangement.run()
+    assert [item for item, value in items(result).items() if not value["passed"]] == ["backups"]
+    assert items(result)["backups"]["reason"] == "isolation-backups"
+    assert not [argv for argv in arrangement.tools.calls if argv[0] == TMUTIL]
 
 
 def stop_record(arrangement, label: str, *, expires: dt.datetime | None = None,
@@ -520,7 +539,8 @@ def test_the_otool_result_is_kept_per_program_digest(arrangement):
 
 
 DOCSURI = "/Library/DocSuri/"
-ORBSTACK = "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/"
+OPERATOR_HOME = "/Users/another-login"
+ORBSTACK = f"{OPERATOR_HOME}/Library/Group Containers/HUAQ24HBR6.dev.orbstack/"
 TMUTIL = "/usr/bin/tmutil"
 
 

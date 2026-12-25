@@ -73,8 +73,10 @@ MARKER = "arrangement-in-progress.json"
 OTOOL_CACHE = "isolation-otool.json"
 VOLUME = "DocSuri_Backup"
 DATABASE_PORT = 15432
-EXCLUSIONS = ("/Library/DocSuri/",
-              "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")
+# The installation's settings (root's; no secret), which name your home folder.
+SETTINGS = "installation.json"
+DOCSURI_FOLDER = "/Library/DocSuri/"
+ORBSTACK_FOLDER = "Library/Group Containers/HUAQ24HBR6.dev.orbstack/"
 SYSTEM_LIBRARIES = ("/usr/lib/", "/System/Library/")
 RELATIVE_LIBRARIES = ("@rpath/", "@loader_path/", "@executable_path/")
 NO_LOGIN = "/usr/bin/false"
@@ -88,6 +90,17 @@ MAX_FILE = 4 * 1024 * 1024
 
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
+
+
+def exclusions_for(operator_home: str | Path) -> tuple[str, str]:
+    """The two folders no Time Machine backup may hold: v2's own, and OrbStack's data
+    folder (v1's data) in your home folder. The home folder is the installation's setting
+    (`operatorHome`), never a name written here: on a Mac set up again under another
+    login, the earlier login's folder does not exist and its exclusion can never hold."""
+    home = Path(operator_home)
+    if not home.is_absolute() or home == Path("/") or ".." in home.parts:
+        raise ValueError("the home folder is an absolute path")
+    return (DOCSURI_FOLDER, f"{home}/{ORBSTACK_FOLDER}")
 
 
 def _digest_within(prefix: Path, path: Path) -> str | None:
@@ -139,7 +152,9 @@ class CheckContext:
     clock: Callable[[], dt.datetime] = _now
     owner_uid: int = 0
     boot_labels: tuple[str, ...] = BOOT_LABELS
-    exclusions: tuple[str, ...] = EXCLUSIONS
+    # The Time Machine exclusions that must hold; None reads your home folder from the
+    # installation's settings (`exclusion_paths`).
+    exclusions: tuple[str, ...] | None = None
     item_seconds: dict = field(default_factory=lambda: dict(ITEM_SECONDS))
     # Whether the platform store holds a stop record's receipt (`receipt_held`); None
     # reads production's store through the service account's reader binding.
@@ -147,6 +162,20 @@ class CheckContext:
 
     def resolve(self, path: str) -> Path:
         return Path(path) if path.startswith("/") else self.paths.prefix / path
+
+    def exclusion_paths(self) -> tuple[str, ...] | None:
+        """The exclusions to confirm, or None when the settings do not name your home
+        folder (the item then fails: which folder must be excluded is not known)."""
+        if self.exclusions is not None:
+            return self.exclusions
+        settings = _read_json(self.paths.control / SETTINGS)
+        home = settings.get("operatorHome") if isinstance(settings, dict) else None
+        if not isinstance(home, str):
+            return None
+        try:
+            return exclusions_for(home)
+        except ValueError:
+            return None
 
 
 def _read_json(path: Path) -> dict | None:
@@ -325,9 +354,9 @@ class IsolationCheck:
             raise ItemFailed("volume-locked")
 
     def backups(self) -> None:
-        for path in self.context.exclusions:
-            if self.tools.excluded(path) is not True:
-                raise ItemFailed("isolation-backups")
+        paths = self.context.exclusion_paths()
+        if not paths or any(self.tools.excluded(path) is not True for path in paths):
+            raise ItemFailed("isolation-backups")
 
     def boot(self) -> None:
         now = self.context.clock()

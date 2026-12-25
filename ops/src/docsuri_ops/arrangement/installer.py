@@ -500,9 +500,11 @@ class FoldersDatabasePhase:
         found: list[Change | None] = []
         for relative, owner, mode in FOLDERS:
             found.append(folder_change(ctx, self.name, _prefixed(ctx, relative), owner, mode))
-        for path in timemachine.missing(ctx.tools):
+        exclusions = timemachine.exclusions(ctx)
+        for path in timemachine.missing(ctx.tools, exclusions):
             found.append(Change(self.name, "time-machine", path, "included -> excluded",
-                                lambda path=path: timemachine.exclude(ctx.tools, path)))
+                                lambda path=path: timemachine.exclude(ctx.tools, path,
+                                                                      exclusions)))
         if not ctx.database.initialised():
             found.append(Change(self.name, "initdb", str(ctx.paths.postgres_data),
                                 "absent -> initialised, SCRAM and loopback only",
@@ -616,7 +618,7 @@ class FoldersDatabasePhase:
                 raise PhaseFailed(f"folder-custody:{relative or 'prefix'}")
         if ctx.migrate is not None and migrated_chain(ctx) != chain_digest(ctx.source):
             raise PhaseFailed("chain-not-applied")
-        if timemachine.missing(ctx.tools):
+        if timemachine.missing(ctx.tools, timemachine.exclusions(ctx)):
             raise PhaseFailed("isolation-backups")
         if not ctx.database.ready():
             raise PhaseFailed("database-not-ready")

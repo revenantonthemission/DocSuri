@@ -62,7 +62,7 @@ U8 hosts every unit, so this file carries the security, consent, idempotency, ac
 - **NFR3.7** — Time Machine [Q25]:
   - As root, at installation, Time Machine is told to exclude two fixed absolute paths:
     - `/Library/DocSuri/` as a whole. That folder holds every account's private folder (the profile root, the PostgreSQL folder with its logs, the models' state, the tunnel's credentials, and the scheduler's and the backup agent's credentials and logs), beside programs and configuration the installation reproduces.
-    - OrbStack's data folder, `/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/`.
+    - OrbStack's data folder in your home folder, `<operatorHome>/Library/Group Containers/HUAQ24HBR6.dev.orbstack/` (`operatorHome` is the installation's setting).
   - Excluding the whole folder means no private file can be placed outside the exclusion by mistake. This goes beyond Q25's list of four folders, and it loses nothing Time Machine should keep: the release, the runtimes and the models are reproduced from their sources.
   - The installation log records both exclusions, and the runtime isolation check confirms them every renewal interval as its backups item (`isolation-backups`, BR6.12).
   - Local snapshots can keep a deleted file on the internal disk for up to 24 hours. So every date erasure evidence shows for a copy on the internal disk (a rehearsal, import or scratch database) is its removal or backstop date plus 24 hours (BR2.5, BR6.11 (8)).

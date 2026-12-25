@@ -613,9 +613,10 @@ def test_every_key_folder_lies_under_the_time_machine_exclusion():
     from docsuri_ops import isolation_check
     from docsuri_ops.arrangement import phases
 
-    assert isolation_check.EXCLUSIONS == (
-        "/Library/DocSuri/",
-        "/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")
+    for home in ("/Users/one-login", Path("/Users/another-login")):
+        assert isolation_check.exclusions_for(home) == (
+            "/Library/DocSuri/",
+            f"{home}/Library/Group Containers/HUAQ24HBR6.dev.orbstack/")
     assert local_profile.KEY_FOLDERS == ("export-keys", "control-keys", "verifier-key",
                                          "cursor-key")
     profile_root = ArrangementPaths().profile
