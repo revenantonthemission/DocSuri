@@ -124,7 +124,8 @@ def checks(ctx) -> list[tuple[str, Callable[[], bool]]]:
                     "-d", "postgres", "-c", "SELECT 1"])),
         ("runtime-clients-load-their-own-libpq", lambda: _runtime_clients_pinned(
             tools, paths.postgres_runtime)),
-        ("time-machine-exclusions", lambda: timemachine.missing(tools) == []),
+        ("time-machine-exclusions", lambda: timemachine.missing(
+            tools, timemachine.exclusions(ctx)) == []),
         ("isolation-check", lambda: _isolation_passes(ctx)),
     ]
 
@@ -134,7 +135,8 @@ def _isolation_passes(ctx) -> bool:
 
     check = IsolationCheck(CheckContext(paths=ctx.paths, accounts=ctx.accounts,
                                         tools=getattr(ctx, "isolation_tools", None),
-                                        clock=ctx.clock, owner_uid=ctx.root_uid))
+                                        clock=ctx.clock, owner_uid=ctx.root_uid,
+                                        exclusions=timemachine.exclusions(ctx)))
     result = check.run()
     check.write_result(result)
     return bool(result["passed"])

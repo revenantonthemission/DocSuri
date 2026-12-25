@@ -1074,7 +1074,7 @@ EXEMPT = {
     (_I + "test_account_routes.py", 424, "password.policy"): "the refusal's message key",
     (_O + "test_u8_tool.py", 1480, "password_encryption=scram-sha-256"):
         "the database setting the realm container is started with",
-    (_O + "test_installer.py", 1811, "secret.json"): "the name of the holder's file under test",
+    (_O + "test_installer.py", 1830, "secret.json"): "the name of the holder's file under test",
     ("scripts/u8_fixtures.py", 46, "v1-password.json"):
         "V1_PASSWORD_FILE, the name of the file the per-realm synthetic v1 password is kept in",
     # The same message key as test_account_routes.py's, in the frontend's own tests.
@@ -1087,8 +1087,8 @@ EXEMPT = {
     (_A + "test_logrotate.py", 58, "'host.log'"): "a log file's name in a path",
     (_O + "test_logrotate_rules.py", 54, "'host.log'"): "a log file's name in a path",
     (_O + "test_fixed_programs.py", 564, "'secret'"): "a file's name in a path",
-    (_O + "test_installer.py", 2582, "'secret'"): "a file's name in a path",
-    (_O + "test_installer.py", 3236, "b'Client Key'"):
+    (_O + "test_installer.py", 2603, "'secret'"): "a file's name in a path",
+    (_O + "test_installer.py", 3257, "b'Client Key'"):
         "RFC 5802's fixed HMAC label for ClientKey; the key derives from a per-run password",
     (_I + "test_backup_agent_restore.py", 48, "'v2-login'"):
         "the login file's name in a path (its content is generated per run)",

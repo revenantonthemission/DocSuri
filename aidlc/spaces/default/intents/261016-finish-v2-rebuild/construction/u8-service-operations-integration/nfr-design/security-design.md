@@ -290,7 +290,7 @@ _docsuri_v2_sched    ALL = (_docsuri_r1t_backup) NOPASSWD: DOCSURI_AGENT_UNATTEN
 
 ### 6.7 Time Machine (NFR3.7)
 
-- At installation, root runs `tmutil addexclusion -p` for two fixed absolute paths: `/Library/DocSuri/` and `/Users/revenantonthemission/Library/Group Containers/HUAQ24HBR6.dev.orbstack/`. A fixed-path exclusion holds whatever the folder contains later.
+- At installation, root runs `tmutil addexclusion -p` for two fixed absolute paths: `/Library/DocSuri/` and OrbStack's data folder in your home folder, `<operatorHome>/Library/Group Containers/HUAQ24HBR6.dev.orbstack/` (the home folder is the installation's `operatorHome` setting, so the path follows the login account this Mac is set up under). A fixed-path exclusion holds whatever the folder contains later.
 - The installation log records both. The isolation check runs `tmutil isexcluded` on both every 5 minutes, as its `isolation-backups` item.
 - Every date that erasure evidence shows for a copy on the internal disk (a rehearsal, import or scratch database) is its removal or backstop date plus 24 hours, for the local snapshots (§ 9).
 
